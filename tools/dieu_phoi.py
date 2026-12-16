@@ -24,9 +24,11 @@ import argparse
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime, timedelta
@@ -173,40 +175,100 @@ def bat_studio() -> bool:
     return False
 
 
-def api(path: str, body: dict | None = None, timeout: int = 30):
+def api(path: str, body: dict | None = None, timeout: int = 60):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     # X-App: studio – header giao diện app dùng (app chặn POST thiếu header này để trang web lạ không gửi lệnh được)
-    req = urllib.request.Request(APP + path, data=data, method="POST" if body is not None else "GET",
-                                 headers={"Content-Type": "application/json; charset=utf-8", "X-App": "studio"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
+    so_lan = 2 if body is None else 1
+    for lan in range(so_lan):
+        req = urllib.request.Request(APP + path, data=data, method="POST" if body is not None else "GET",
+                                     headers={"Content-Type": "application/json; charset=utf-8", "X-App": "studio"})
         try:
-            return json.loads(e.read().decode("utf-8"))
-        except Exception:  # noqa: BLE001
-            return {"error": f"HTTP {e.code}"}
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                return json.loads(e.read().decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                return {"error": f"HTTP {e.code}"}
+        except (TimeoutError, OSError):
+            if lan + 1 < so_lan:
+                time.sleep(3)
+                continue
+            raise
+
+
+def _jobs_tu_dia() -> list[dict]:
+    """Dự phòng khi /api/jobs quá tải lúc Studio đang ghép video nặng: đếm trạng thái trực tiếp từ yeu-cau/*.json (chỉ đọc)."""
+    out = []
+    for p in (STUDIO / "yeu-cau").glob("*.json"):
+        j = doc_json(p)
+        if isinstance(j, dict):
+            out.append(j)
+    return out
 
 
 def hang_cho() -> int:
-    j = api("/api/jobs") or {}
-    live = [x for x in j.get("jobs", []) if x.get("status") in ("waiting", "writing", "queued", "generating", "merging")]
+    try:
+        jobs = (api("/api/jobs") or {}).get("jobs", [])
+    except (TimeoutError, OSError):
+        jobs = _jobs_tu_dia()
+    live = [x for x in jobs if x.get("status") in ("waiting", "writing", "queued", "generating", "merging")]
     return len(live)
 
 
-FLOW_TOI_DA = 4
+FLOW_TOI_DA = 5        # giữ tối đa 5 việc trên Flow (luôn có sẵn việc nối tiếp ~1,5–2 giờ, không để Flow rảnh)
+VIET_TOI_DA = 3        # tối đa 3 kịch bản Studio đang viết đồng thời (tránh mở quá nhiều luồng Claude/AGY cùng lúc)
+KB_SAN_TOI_DA = 8      # luôn viết sẵn và chấm sẵn tới 8 kịch bản chờ lượt Flow (để tới lượt là vào Flow ngay)
+
+
+def hang_viet() -> int:
+    """Số việc Studio đang viết kịch bản (chưa lên Flow – không tranh khoá Flow)."""
+    try:
+        jobs = (api("/api/jobs") or {}).get("jobs", [])
+    except (TimeoutError, OSError):
+        jobs = _jobs_tu_dia()
+    return len([x for x in jobs if x.get("status") in ("waiting", "writing")])
+
+
+def so_kb_cho() -> int:
+    """Số phiếu đang ở bước kịch bản (đang viết hoặc đã viết/chấm xong chờ lượt Flow)."""
+    return sum(1 for _, ds in moi_lenh(3) for d in ds if d.get("trang_thai") == "viet-kb")
 
 
 def hang_flow() -> int:
     """Số việc Studio đã qua bước kịch bản, đang chờ lượt Flow / đang tạo / đang ghép."""
-    j = api("/api/jobs") or {}
-    return len([x for x in j.get("jobs", []) if x.get("status") in ("queued", "generating", "merging")])
+    try:
+        jobs = (api("/api/jobs") or {}).get("jobs", [])
+    except (TimeoutError, OSError):
+        jobs = _jobs_tu_dia()
+    return len([x for x in jobs if x.get("status") in ("queued", "generating", "merging")])
 
 
 def studio_tam_dung() -> str:
     """Lý do hàng chờ Studio đang TẠM DỪNG (vd HẾT CREDIT FLOW, 2 video lỗi liền) – rỗng nếu chạy bình thường."""
-    q = (api("/api/jobs") or {}).get("queue") or {}
+    try:
+        q = (api("/api/jobs") or {}).get("queue") or {}
+    except (TimeoutError, OSError):
+        return ""
     return str(q.get("paused") or "")
+
+
+def _loi_tmp_tam(job: dict) -> bool:
+    """16/12: Studio trả lượt Flow song song với _finish_async nên 2 luồng đụng file .tmp -> báo WinError 2 dù ghép vẫn chạy."""
+    err = str(job.get("error") or "")
+    return job.get("status") == "error" and "WinError 2" in err and ".tmp" in err
+
+
+def _run_hoan_tat(run_dir_rel: str) -> bool:
+    """Thư mục kết quả đã có đủ video ghép cuối + thumbnail + caption (không tính clip cảnh và .tmp.mp4)."""
+    if not run_dir_rel:
+        return False
+    rd = STUDIO / run_dir_rel
+    if not rd.is_dir():
+        return False
+    co_vid = any(not re.match(r"^(canh\d+_\d+|_moi_\d+)\.mp4$", f.name) and not f.name.endswith(".tmp.mp4")
+                 for f in rd.glob("*.mp4"))
+    return co_vid and any(rd.glob("*-thumbnail.jpg")) and any(rd.glob("*-content-facebook.txt"))
 
 
 def trung_phieu(chu_de: str, cac_phieu: list[dict]) -> str:
@@ -262,7 +324,11 @@ def lich_da_co(tu_luc: float | None = None) -> dict:
     return out
 
 
-# ------------------------------------------------------------------ Claude chạy nền (chỉ đọc)
+# ------------------------------------------------------------------ Claude / Antigravity chạy nền (chỉ đọc)
+AGY_MODEL = "gemini-4-carbon-medium"  # nhanh + đa phương thức tốt, dùng quota Gemini của Antigravity (không đụng quota Claude)
+CLAUDE_LIMIT_CACHE = NHAT_KY / ".claude-het-han-muc.json"
+
+
 def claude_exe() -> Path:
     base = Path(os.environ.get("USERPROFILE", "")) / ".vscode" / "extensions"
     cands = sorted(base.glob("anthropic.claude-code-*/resources/native-binary/claude.exe"), reverse=True)
@@ -271,9 +337,93 @@ def claude_exe() -> Path:
     return cands[0]
 
 
+def agy_exe() -> Path | None:
+    """Tìm Antigravity CLI (agy.exe) để dự phòng tự động khi Claude Code hết hạn mức.
+    Anh 16/12 ~16:25: "tạm dừng Antigravity" -> che-do.json "antigravity": false thì KHÔNG dùng (chỉ Claude)."""
+    if (doc_json(CHE_DO, {}) or {}).get("antigravity") is False:
+        return None
+    cands = []
+    if os.environ.get("CONCAT_AGY"):
+        cands.append(Path(os.environ["CONCAT_AGY"]))
+    if os.environ.get("LOCALAPPDATA"):
+        cands.append(Path(os.environ["LOCALAPPDATA"]) / "agy" / "bin" / "agy.exe")
+    if os.environ.get("USERPROFILE"):
+        cands.append(Path(os.environ["USERPROFILE"]) / ".gemini" / "bin" / "agy.exe")
+    w = shutil.which("agy")
+    if w:
+        cands.append(Path(w))
+    for p in cands:
+        if p.is_file():
+            return p
+    return None
+
+
+def _tach_json(txt: str) -> object:
+    m = re.search(r"```(?:json)?\s*(.+?)```", txt, re.S)
+    if m:
+        return json.loads(m.group(1).strip())
+    idx = [i for i in (txt.find("["), txt.find("{")) if i >= 0]
+    raw = txt[min(idx):] if idx else txt
+    return json.loads(raw.strip())
+
+
+def _hoi_agy(prompt: str, timeout: int = 1500, tho: bool = False) -> object:
+    """Dự phòng khi Claude hết hạn mức: gọi Antigravity CLI (Gemini, chế độ chỉ đọc trong sandbox)."""
+    exe = agy_exe()
+    if not exe:
+        raise RuntimeError("Claude hết hạn mức và không tìm thấy agy.exe để dự phòng")
+    NHAT_KY.mkdir(parents=True, exist_ok=True)
+    pf = NHAT_KY / f"agy-prompt-{os.getpid()}-{threading.get_ident()}-{int(time.time() * 1000)}.md"
+    pf.write_text(prompt, encoding="utf-8")
+    try:
+        ask = (f"Đọc ngay file {pf} (đường dẫn đầy đủ, không cần tìm kiếm) và làm đúng toàn bộ hướng dẫn trong file đó. "
+               "CHỈ được đọc file và ảnh (tuyệt đối không sửa/tạo/xoá file và không chạy lệnh terminal). Trả lời đúng định dạng yêu cầu.")
+        cmd = [str(exe), "--model", AGY_MODEL, "--output-format", "json",
+               "--print-timeout", f"{min(600, max(120, timeout - 30))}s", "--sandbox", "--disable-slash-commands",
+               "--add-dir", str(STUDIO), f"--print={ask}"]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                           creationflags=AN, cwd=str(ROOT), timeout=timeout)
+    finally:
+        pf.unlink(missing_ok=True)
+    res = None
+    try:
+        v = json.loads(r.stdout.strip())
+        if isinstance(v, dict) and "status" in v:
+            res = v
+    except json.JSONDecodeError:
+        for line in reversed(r.stdout.splitlines()):
+            try:
+                v = json.loads(line.strip())
+                if isinstance(v, dict) and "status" in v:
+                    res = v
+                    break
+            except json.JSONDecodeError:
+                continue
+    if not res:
+        raise RuntimeError(f"Antigravity không trả JSON: {r.stdout[-400:]} {r.stderr[-400:]}")
+    ok = res.get("status") == "SUCCESS"
+    ghi_nhat_ky("hỏi Antigravity", model=AGY_MODEL, giay=round(res.get("duration_seconds") or 0, 1),
+                luot=res.get("num_turns"), tokens=(res.get("usage") or {}).get("total_tokens"),
+                chi_phi_usd=0.0, loi=not ok)
+    if not ok:
+        raise RuntimeError(f"Antigravity lỗi: {res.get('error') or res.get('response') or res.get('status')}")
+    txt = str(res.get("response") or "")
+    if tho:
+        return txt
+    return _tach_json(txt)
+
+
+def _claude_dang_het_han_muc() -> bool:
+    st = doc_json(CLAUDE_LIMIT_CACHE, {}) or {}
+    return float(st.get("den") or 0) > time.time()
+
+
 def hoi_claude(prompt: str, timeout: int = 1500, tho: bool = False, max_turns: int = 40, web: bool = False) -> object:
     """Gửi prompt qua stdin; Claude chỉ có Read/Glob/Grep (web=True: thêm WebSearch/WebFetch để tự học – vẫn không
-    ghi file, không chạy lệnh); trả về JSON lấy từ câu trả lời (tho=True: trả nguyên văn)."""
+    ghi file, không chạy lệnh); trả về JSON lấy từ câu trả lời (tho=True: trả nguyên văn).
+    Khi Claude hết hạn mức/lỗi API thì tự động chuyển sang Antigravity CLI (Gemini, chỉ đọc)."""
+    if _claude_dang_het_han_muc() and agy_exe():
+        return _hoi_agy(prompt, timeout=timeout, tho=tho)
     tools = "Read,Glob,Grep" + (",WebSearch,WebFetch" if web else "")
     r = subprocess.run([str(claude_exe()), "-p", "--output-format", "json", "--allowedTools", tools,
                         "--max-turns", str(max_turns)], input=prompt, capture_output=True, text=True, encoding="utf-8",
@@ -281,15 +431,24 @@ def hoi_claude(prompt: str, timeout: int = 1500, tho: bool = False, max_turns: i
     try:
         res = json.loads(r.stdout)
     except json.JSONDecodeError as e:
+        if agy_exe():
+            ghi_nhat_ky("Claude không trả JSON – chuyển sang Antigravity", loi=r.stderr[-200:])
+            return _hoi_agy(prompt, timeout=timeout, tho=tho)
         raise RuntimeError(f"Claude không trả JSON: {r.stdout[-500:]} {r.stderr[-500:]}") from e
     ghi_nhat_ky("hỏi Claude", chi_phi_usd=round(res.get("total_cost_usd") or 0, 3), luot=res.get("num_turns"),
                 loi=res.get("is_error"))
-    txt = res.get("result") or ""
+    txt = str(res.get("result") or "")
+    if res.get("is_error") or not txt.strip():
+        ly_do = txt[:300] or r.stderr[:300] or str(res.get("terminal_reason") or "api_error")
+        if any(k in ly_do.lower() for k in ("limit", "quota", "rate")) or res.get("terminal_reason") == "api_error":
+            ghi_json(CLAUDE_LIMIT_CACHE, {"den": time.time() + 1800, "ly_do": ly_do, "luc": bay_gio().isoformat(timespec="seconds")})
+        if agy_exe():
+            ghi_nhat_ky("Claude lỗi/hết hạn mức – tự chuyển sang Antigravity", ly_do=ly_do[:200], model=AGY_MODEL)
+            return _hoi_agy(prompt, timeout=timeout, tho=tho)
+        raise RuntimeError(f"Claude lỗi: {ly_do}")
     if tho:
         return txt
-    m = re.search(r"```(?:json)?\s*(.+?)```", txt, re.S)
-    raw = m.group(1) if m else txt[min([i for i in (txt.find("["), txt.find("{")) if i >= 0] or [0]):]
-    return json.loads(raw)
+    return _tach_json(txt)
 
 
 # ------------------------------------------------------------------ lệnh sản xuất
@@ -350,7 +509,7 @@ def gio_tre(d: dict) -> datetime | None:
     """Video xong muộn: giờ đăng trễ sớm nhất (bây giờ + 30 phút, làm tròn 5 phút) nếu vẫn trong TRE_TOI_DA phút sau
     giờ khe và giữ được khoảng cách (cùng page ≥ 40 phút, khác page ≥ 30 phút). Không được thì None."""
     goc = datetime.fromisoformat(d["gio_dang"])
-    t = bay_gio() + timedelta(minutes=30)
+    t = bay_gio() + timedelta(minutes=25)    # 16/12: khớp ngưỡng 25 phút ở lam_duyet (Studio cần hẹn trước ≥20 phút)
     t = (t + timedelta(minutes=(5 - t.minute % 5) % 5)).replace(second=0, microsecond=0)
     # 15/12 18:05: lưới tối dày (6 page cách nhau 30 phút) -> với luật "khác page ≥ 30 phút" video trễ KHÔNG chen được,
     # bị đẩy sang 2 ngày sau. Đăng trễ: (1) khe của phiếu khác ĐÃ QUA GIỜ mà chưa đăng thì không tính (nó cũng sẽ dời);
@@ -544,12 +703,29 @@ def gop_y_anh_gan_day(n: int = 40) -> list[dict]:
     return ds
 
 
+SO_TAY = ROOT / "kien-thuc" / "11-so-tay-gop-y-anh.md"
+CHIEN_LUOC = ROOT / "kien-thuc" / "13-chien-luoc-6-page.md"   # anh 16/12: mỗi page một chiến lược riêng, luôn cập nhật
+HOC_MOC = NHAT_KY / ".hoc-gop-y"
+
+
 def khoi_gop_y_anh(n: int = 30) -> str:
+    so_tay = ""
+    if SO_TAY.exists():      # anh 16/12: "khi anh feedback thì em sẽ luôn cập nhật để hoàn thiện skill của mình"
+        so_tay = ("\n## SỔ TAY GÓP Ý CỦA ANH – luật cao nhất về gu và cách làm (thắng mọi tiêu chí chung)\n"
+                  + SO_TAY.read_text(encoding="utf-8")[:12000] + "\n")
+    if CHIEN_LUOC.exists():
+        so_tay += ("\n## CHIẾN LƯỢC RIÊNG TỪNG PAGE – làm đúng vai, trụ nội dung, dạng video, luật bìa của page trong phiếu; "
+                   "mục tiêu cuối cùng là page WIN (page chủ lực Nuôi Heo Có Lãi)\n"
+                   + CHIEN_LUOC.read_text(encoding="utf-8")[:16000] + "\n")
+    hoc = ROOT / "kien-thuc" / "14-hoc-moi-ngay.md"     # bài học web mới nhất (có nguồn) – anh 16/12: luôn trau dồi
+    if hoc.exists():
+        so_tay += ("\n## BÀI HỌC MỚI TỪ WEB (có nguồn; tin cậy thấp chỉ để thử, KHÔNG thắng sổ tay của anh)\n"
+                   + hoc.read_text(encoding="utf-8")[-5000:] + "\n")
     ds = [x for x in gop_y_anh_gan_day(n) if x.get("ghi_chu") or x.get("anh") != "duyet"
           or not x["em_cham"].get("em_cho_dat")]
     if not ds:
-        return ""
-    return ("\n## Góp ý và quyết định gần đây của ANH (chủ kênh) – chấm theo đúng gu này\n"
+        return so_tay
+    return so_tay + ("\n## Góp ý và quyết định gần đây của ANH (chủ kênh) – chấm theo đúng gu này\n"
             "Anh bỏ hay sửa video nào, vì sao, thì lỗi tương tự phải bị bắt ở đây. Góp ý của anh thắng tiêu chí chung.\n"
             "```json\n" + json.dumps(ds, ensure_ascii=False, indent=1) + "\n```\n")
 
@@ -602,7 +778,8 @@ def cham_song_song(thu: bool) -> None:
                     viec.append(("kb", dict(d), job))
             elif tt in ("dang-lam", "cho-duyet"):
                 job = viec_studio(d.get("job_id", ""))
-                rd = d.get("run_dir") or (job.get("run_dir") if job.get("status") == "done" else None)
+                xong_tam = _loi_tmp_tam(job) and _run_hoan_tat(job.get("run_dir", ""))
+                rd = d.get("run_dir") or (job.get("run_dir") if (job.get("status") == "done" or xong_tam) else None)
                 if rd and not (DUYET / f"{Path(rd).name}.json").exists():
                     viec.append(("video", dict(d, run_dir=rd), job))
     if len(viec) < 2:
@@ -615,7 +792,8 @@ def cham_song_song(thu: bool) -> None:
         except Exception as e:  # noqa: BLE001 – lỗi 1 việc: vòng tuần tự sẽ thử lại việc đó
             ghi_nhat_ky("chấm song song lỗi", ma=d["ma_lenh"], loi=str(e)[:200])
             return None
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    so_luong = 2 if (_claude_dang_het_han_muc() and agy_exe()) else 4
+    with ThreadPoolExecutor(max_workers=so_luong) as ex:
         list(ex.map(_lam, viec))
 
 
@@ -666,21 +844,22 @@ def lam_sang(khong_thu_so: bool, thu: bool, toi_nay: bool = False):
     pages = page_chay(thu)
     # Anh 15/12: "luôn phải đủ 3 video 1 ngày mỗi page, sáng - trưa - tối". Trần thật là SỐ KHE TRỐNG (khe_trong chỉ
     # trả khe chưa có bài/phiếu sống), nên phiếu hỏng được thay. Trần an toàn chống chạy vô hạn: 2 × số khe/ngày.
-    tran = 2 * tran_ngay(thu)
+    # 16/12: phiếu lập hôm nay gồm cả phiếu THAY hôm nay lẫn 18 phiếu làm trước cho NGÀY MAI -> trần 2×18 chặn sớm (15:00).
+    tran = 3 * tran_ngay(thu)
     da_ra = sum(1 for p, ds in moi_lenh(1) if p.name.startswith(hom_nay) for d in ds if d.get("trang_thai") != "thu")
     if da_ra >= tran and not toi_nay:
         ghi_nhat_ky("CHẠM TRẦN AN TOÀN phiếu/ngày – kiểm lại vì sao hỏng nhiều", da_ra=da_ra, tran=tran)
         bao_loi(f"tran-{hom_nay}", f"Hôm nay em đã lập {da_ra} phiếu (trần an toàn {tran}) vì hỏng nhiều – em NGỪNG lập phiếu thay "
                 "để tránh tốn credit. Một số khe có thể thiếu video. Em sẽ xem nguyên nhân trong báo cáo sáng.", 24)
         return
-    toi_da = 8 if toi_nay else HANG_CHO_TOI_DA
+    toi_da = 8 if toi_nay else VIET_TOI_DA
     if toi_nay:
         tu = bay_gio() + timedelta(minutes=60)
         khe_all = khe_trong(tu, bay_gio().replace(hour=21, minute=0), pages)
     else:
-        # khe sớm nhất làm kịp: ≥ 3 giờ, và ≥ thời gian Studio làm hết hàng chờ hiện có + 1 giờ
-        q_now = hang_cho()
-        tu = bay_gio() + max(timedelta(hours=2), timedelta(minutes=q_now * 35 + 95))
+        # khe sớm nhất làm kịp: ≥ 2 giờ, và ≥ thời gian Studio làm hết hàng chờ Flow hiện có + 95 phút
+        q_now = hang_flow()
+        tu = bay_gio() + max(timedelta(hours=2), timedelta(minutes=q_now * 26 + 95))
         khe_all = khe_trong(tu, den_lap(tu), pages)[: tran - da_ra]
     if not khe_all:
         ghi_nhat_ky("không còn giờ đăng trống trong 24 giờ tới", tu=tu.isoformat(timespec="minutes"))
@@ -733,6 +912,7 @@ def lam_sang(khong_thu_so: bool, thu: bool, toi_nay: bool = False):
                 raise RuntimeError("Claude không trả danh sách phiếu lệnh")
             khe_set = {(k["page"], k["gio_dang"]) for k in khe}
             bi_trung = []
+            kb_cho_n = so_kb_cho()
             for d in lenh:
                 d["ma_lenh"] = f"{hom_nay}-{d.get('page', '?')}-{len(ds) + 1}"
                 d["tao_luc"] = bay_gio().isoformat(timespec="seconds")
@@ -752,11 +932,13 @@ def lam_sang(khong_thu_so: bool, thu: bool, toi_nay: bool = False):
                         d["trang_thai"] = "trung"
                         d["ly_do_bo"] = chi_tiet[:600]
                         bi_trung.append(d)
-                    elif tam_dung or hang_cho() >= toi_da:   # đo hàng chờ THẬT mỗi lần – gửi bù ở lượt duyệt
-                        d["trang_thai"] = "cho-gui"
+                    elif tam_dung or hang_viet() >= toi_da or (not toi_nay and kb_cho_n >= KB_SAN_TOI_DA):
+                        d["trang_thai"] = "cho-gui"    # tách riêng viết kịch bản khỏi hàng chờ Flow – gửi bù ở lượt duyệt
                     else:
                         gui_lenh(d, thu)
-                    if d["trang_thai"] in ("cho-gui", "dang-lam", "thu"):
+                        if d["trang_thai"] == "viet-kb":
+                            kb_cho_n += 1
+                    if d["trang_thai"] in ("cho-gui", "viet-kb", "dang-lam", "thu"):
                         song.append(d)
                 ds.append(d)
                 khe_set.discard((d.get("page"), d.get("gio_dang")))
@@ -932,6 +1114,30 @@ CHO_THU_SO = NHAT_KY / ".cho-thu-so"     # có file này: không gửi việc m�
 HUONG_TUAN = ROOT / "tu-chay" / "huong-di-tuan.md"
 
 
+def cap_nhat_chien_luoc(bao_cao: Path) -> None:
+    """Sáng thứ Hai: viết lại chiến lược từng page theo số tuần qua (anh 16/12: "luôn luôn phải cập nhật chiến lược cho
+    từng page, để xây mỗi page cho phù hợp với chiến lược của page đó, để mục tiêu cuối cùng là page win")."""
+    if not CHIEN_LUOC.exists():
+        return
+    cu = CHIEN_LUOC.read_text(encoding="utf-8")
+    prompt = ("Em là Agent Quản lý Kênh, chuyên gia xây fanpage. Đọc báo cáo tuần " + str(bao_cao) + ", sổ tay góp ý của anh "
+              + str(SO_TAY) + " và số liệu trong đó. Viết lại file CHIẾN LƯỢC RIÊNG TỪNG PAGE dưới đây cho tuần tới. "
+              "Trả về TOÀN BỘ file Markdown, bắt đầu bằng '# '.\n"
+              "- Giữ cấu trúc: 6 page, mỗi page có số hiện tại, bài thắng, vai, trụ nội dung, dạng video, bìa, mục tiêu, thử tuần này, không làm.\n"
+              "- Cập nhật **số hiện tại** bằng số thật trong báo cáo, ghi nguồn. Không bịa số; thiếu thì ghi thiếu; page dưới 6 bài là tín hiệu sớm.\n"
+              "- Mỗi 'thử tuần này' của tuần trước: ghi kết quả (thắng, thua, chưa đủ số), rồi đặt thử mới.\n"
+              "- Đổi vai, trụ hay page chủ lực chỉ khi số liệu chứng minh, ghi rõ lý do. Góp ý của anh thắng mọi điều.\n"
+              "- Thêm 1 dòng vào 'Nhật ký cập nhật chiến lược': ngày, đổi gì, vì sao.\n\n## File hiện tại\n" + cu)
+    txt = str(hoi_claude(prompt, tho=True, max_turns=30)).strip()
+    i = txt.find("# ")
+    if i < 0 or len(txt) < len(cu) * 0.7:
+        ghi_nhat_ky("cập nhật chiến lược 6 page – bỏ qua (kết quả không hợp lệ)")
+        return
+    (NHAT_KY / f"chien-luoc-truoc-{bay_gio():%Y%m%d}.md").write_text(cu, encoding="utf-8")
+    CHIEN_LUOC.write_text(txt[i:].rstrip() + "\n", encoding="utf-8")
+    ghi_nhat_ky("cập nhật chiến lược 6 page", file=CHIEN_LUOC.name)
+
+
 def lam_tuan():
     """Anh chốt 15/12: không cần báo mỗi ngày – sáng thứ Hai cập nhật tất cả: thống kê số liệu fanpage + hướng đi tuần tới.
     1) ngừng gửi việc mới, đợi Studio làm xong hàng chờ (tối đa 100 phút) – công cụ thu số dùng chung Cốc Cốc với Studio
@@ -965,6 +1171,7 @@ def lam_tuan():
         "bao_cao_tu_studio": doc_tu_studio(60),
         "gop_y_anh": gop_y_anh_gan_day(200),
         "huong_di_tuan_truoc": str(HUONG_TUAN) if HUONG_TUAN.exists() else "",
+        "chien_luoc_6_page": str(CHIEN_LUOC),
         "trang": {k: {"name": p["name"], "skill": p["skill"], "gio": p["gio"]} for k, p in PAGES.items()},
     }
     prompt = (ROOT / "tu-chay" / "bao-cao-tuan.md").read_text(encoding="utf-8") + \
@@ -980,7 +1187,7 @@ def lam_tuan():
                               + m.group(0).strip() + "\n", encoding="utf-8")
     m7 = re.search(r"^## 7\..*", txt, re.M | re.S)       # mục 7 = điều học được từ bên ngoài -> sổ kiến thức
     if m7:
-        so = ROOT / "kien-thuc" / "11-hoc-hang-tuan.md"
+        so = ROOT / "kien-thuc" / "12-hoc-hang-tuan.md"
         cu = so.read_text(encoding="utf-8") if so.exists() else (
             "# Học hằng tuần (tự động, sáng thứ Hai)\n\n*Mỗi tuần một mục, mới nhất ở trên. Là nguồn ngoài, độ tin cậy ghi từng ý. "
             "Luật Meta mới thì kiểm lại rồi mới sửa file 01.*\n")
@@ -988,6 +1195,10 @@ def lam_tuan():
         so.write_text(dau.rstrip() + f"\n\n## Tuần {ngay}\n" + re.sub(r"^## 7\.[^\n]*\n", "", m7.group(0)).strip() + "\n"
                       + (("\n## " + sau) if sau else ""), encoding="utf-8")
     ghi_nhat_ky("báo cáo tuần", file=str(out), co_huong_di=bool(m), thu_so_moi=bool(luot))
+    try:
+        cap_nhat_chien_luoc(out)
+    except Exception as e:  # noqa: BLE001
+        ghi_nhat_ky("cập nhật chiến lược 6 page lỗi", loi=str(e)[:200])
     lam_sang(khong_thu_so=True, thu=False)
     lam_duyet(False)
 
@@ -1024,9 +1235,10 @@ def thay_caption(run_dir: Path, kq: dict, d: dict) -> None:
     ghi_nhat_ky("thay caption", ma=d["ma_lenh"], run=run_dir.name, dong_dau=moi.splitlines()[0][:120])
 
 
-def gui_bu(thu: bool, toi_da: int = HANG_CHO_TOI_DA):
-    """Gửi các phiếu chờ theo thứ tự GIỜ ĐĂNG (sớm trước) cho tới khi hàng chờ Studio đủ `toi_da`.
-    Phiếu không còn kịp (thời gian làm theo skill + hàng chờ > giờ khe + TRE_TOI_DA) thì bỏ."""
+def gui_bu(thu: bool, toi_da: int = VIET_TOI_DA):
+    """Gửi các phiếu chờ viết kịch bản (auto=False, KHÔNG chạm khoá Flow) theo thứ tự GIỜ ĐĂNG (sớm trước)
+    để luôn có sẵn kịch bản đã viết & chấm chờ lượt Flow (anh 16/12: "luôn cho tạo video sẵn để đến giờ tự đăng").
+    Chỉ giới hạn số kịch bản viết đồng thời (toi_da) và tổng kịch bản chờ sẵn (KB_SAN_TOI_DA)."""
     if dang_dung():
         return
     if giu_hang():
@@ -1043,17 +1255,18 @@ def gui_bu(thu: bool, toi_da: int = HANG_CHO_TOI_DA):
     cho = sorted(((f, d) for f, ds in files for d in ds if d.get("trang_thai") == "cho-gui"),
                  key=lambda x: x[1].get("gio_dang", ""))
     doi = set()
+    qf = hang_flow()
+    kb_cho_n = so_kb_cho()
     for f, d in cho:
-        q = hang_cho()
-        if q >= toi_da:
+        if hang_viet() >= toi_da or kb_cho_n >= KB_SAN_TOI_DA:
             break
-        can_phut = PHUT_LAM[PAGES[d["page"]]["skill"]] + q * 35 + 30   # làm + chờ các việc trước + duyệt/hẹn giờ
+        can_phut = PHUT_LAM[PAGES[d["page"]]["skill"]] + qf * 25 + 25   # làm + chờ hàng Flow + duyệt/hẹn giờ
         # phiếu làm lại (nhất là anh yêu cầu sửa) không bỏ vì lỡ giờ: làm xong em xếp sang giờ trống kế tiếp của page
         if not d.get("lam_lai") and \
                 datetime.fromisoformat(d["gio_dang"]) + timedelta(minutes=TRE_TOI_DA) - bay_gio() < timedelta(minutes=can_phut):
             d.update(trang_thai="bo", ly_do_bo=f"không còn kịp giờ đăng (cần ~{can_phut} phút)")
             bao_loi(f"khong-kip-{d['ma_lenh']}", f"Video {ten_page(d['page'])} {d['gio_dang'][5:16].replace('T', ' ')} KHÔNG CÒN KỊP làm "
-                    f"(Studio còn {q} việc trong hàng chờ). Khe này có thể thiếu video.", 24)
+                    f"(Flow còn {qf} việc trong hàng chờ). Khe này có thể thiếu video.", 24)
         else:
             # phiếu làm lại: đã kiểm trùng lần đầu; kiem_trung.py sẽ thấy chính video hỏng của nó nên bỏ qua
             trung, chi_tiet = (False, "") if d.get("lam_lai") else kiem_trung(d["chu_de"])
@@ -1061,12 +1274,28 @@ def gui_bu(thu: bool, toi_da: int = HANG_CHO_TOI_DA):
                 d.update(trang_thai="trung", ly_do_bo=chi_tiet[:600])
             else:
                 gui_lenh(d, thu)
+                if d["trang_thai"] == "viet-kb":
+                    kb_cho_n += 1
         ghi_nhat_ky("gửi phiếu chờ", ma=d["ma_lenh"], gio=d.get("gio_dang"), trang_thai=d["trang_thai"],
                     ly_do=d.get("ly_do_bo", "")[:150])
         doi.add(f)
     for f, ds in files:
         if f in doi and not thu:          # chạy thử: không ghi đè phiếu thật
             ghi_json(f, ds)
+
+
+def _ban_da_len_lich(d: dict) -> tuple[str, dict] | None:
+    """Kiểm tra MỌI bản của phiếu (run_dir, run_dir_bo, run_dir_cu) xem có bản nào đã lên lịch/đang đăng/đã đăng
+    Facebook chưa – tránh đăng trùng bản cũ sau khi bản mới đã hẹn giờ (vd 4ceb vs 7fd8, 16/12)."""
+    da_xem = set()
+    for rd in (d.get("run_dir"), d.get("run_dir_bo"), d.get("run_dir_cu")):
+        if not rd or rd in da_xem:
+            continue
+        da_xem.add(rd)
+        st = doc_json(STUDIO / rd / "_facebook.json", {}) or {}
+        if st.get("posted") or st.get("status") in ("pending", "posting", "scheduled"):
+            return rd, st
+    return None
 
 
 def lam_duyet(thu: bool):
@@ -1079,165 +1308,243 @@ def lam_duyet(thu: bool):
     qd = doc_json(QUYET_DINH, {}) or {}
     moi_cho_anh: list[dict] = []
     flow_q = hang_flow()        # việc đã chốt đang chờ/đang tạo trên Flow – giữ ≤ FLOW_TOI_DA, giờ đăng sớm trước
-    for f, ds in moi_lenh(3):
+    files = moi_lenh(3)
+    ds_by_f = {f: ds for f, ds in files}
+    def _luu(fp: Path) -> None:
+        if not thu:
+            ghi_json(fp, ds_by_f[fp])
+    tat_ca = sorted(((f, d) for f, ds in files for d in ds), key=lambda x: str(x[1].get("gio_dang", "")))
+    for f, d in tat_ca:
         doi = False
-        for d in sorted(ds, key=lambda x: str(x.get("gio_dang", ""))):
-            q = qd.get(d.get("ma_lenh", ""))      # quyết định anh bấm trong app Quản lý Fanpage
-            if q and not d.get("anh_quyet_luc") and q.get("luc") != d.get("anh_sua_luc") \
-                    and d.get("trang_thai") in DUOC_QUYET:
-                ghi_gop_y_anh(d, q)
-                if q.get("hanh_dong") == "duyet":
-                    d.update(trang_thai="dat-cho-dang", anh_quyet_luc=q.get("luc"), caption_anh=(q.get("caption") or "").strip())
-                elif q.get("hanh_dong") == "bo":
-                    d.update(trang_thai="anh-bo", anh_quyet_luc=q.get("luc"), ly_do_bo=q.get("ghi_chu") or "anh bỏ trong app")
-                elif q.get("hanh_dong") == "sua":            # anh: "em cần điều chỉnh lại những thứ anh feedback"
-                    sua_theo_anh(d, q)
-                ghi_nhat_ky("anh quyết định", ma=d["ma_lenh"], hanh_dong=q.get("hanh_dong"), trang_thai=d["trang_thai"],
-                            ghi_chu=(q.get("ghi_chu") or "")[:200])
+        q = qd.get(d.get("ma_lenh", ""))      # quyết định anh bấm trong app Quản lý Fanpage
+        if q and not d.get("anh_quyet_luc") and q.get("luc") != d.get("anh_sua_luc") \
+                and d.get("trang_thai") in DUOC_QUYET:
+            ghi_gop_y_anh(d, q)
+            if q.get("hanh_dong") == "duyet":
+                d.update(trang_thai="dat-cho-dang", anh_quyet_luc=q.get("luc"), caption_anh=(q.get("caption") or "").strip())
+            elif q.get("hanh_dong") == "bo":
+                d.update(trang_thai="anh-bo", anh_quyet_luc=q.get("luc"), ly_do_bo=q.get("ghi_chu") or "anh bỏ trong app")
+            elif q.get("hanh_dong") == "sua":            # anh: "em cần điều chỉnh lại những thứ anh feedback"
+                sua_theo_anh(d, q)
+            ghi_nhat_ky("anh quyết định", ma=d["ma_lenh"], hanh_dong=q.get("hanh_dong"), trang_thai=d["trang_thai"],
+                        ghi_chu=(q.get("ghi_chu") or "")[:200])
+            doi = True
+        if d.get("trang_thai") == "chon-1-trong-2" and tu_dang(d) and not d.get("studio_dang") \
+                and int(d.get("diem_noi_dung") or 0) >= NGUONG_NOI_DUNG and not (set(d.get("co_do") or []) & CO_DO_CHAN):
+            da_hen = _ban_da_len_lich(d)
+            if da_hen:
+                rd_ok, st_ok = da_hen
+                d["run_dir"] = rd_ok
+                d["trang_thai"] = "da-hen" if (st_ok.get("posted") or st_ok.get("status") == "scheduled") else "cho-studio-dang"
+                ghi_nhat_ky("đồng bộ bản đã hẹn/đăng (tránh đăng trùng)", ma=d["ma_lenh"], run=rd_ok, fb=st_ok.get("status"))
                 doi = True
-            if d.get("trang_thai") == "cho-anh-duyet" and tu_dang(d) and not d.get("studio_dang"):
-                d["trang_thai"] = "dat-cho-dang"    # anh 16/12 ~09:15: "giờ không cần anh duyệt, em hãy tự động làm hết"
-                ghi_nhat_ky("tự đăng (anh cho phép, không cần duyệt)", ma=d["ma_lenh"], gio=d.get("gio_dang"))
+            else:
+                d["trang_thai"] = "cho-anh-duyet"   # anh 15/12: tạo 2 lần vẫn lỗi -> chọn bản phù hợp hơn; 16/12: tự động làm hết
+        if d.get("trang_thai") == "cho-anh-duyet" and tu_dang(d) and not d.get("studio_dang"):
+            d["trang_thai"] = "dat-cho-dang"    # anh 16/12 ~09:15: "giờ không cần anh duyệt, em hãy tự động làm hết"
+            ghi_nhat_ky("tự đăng (anh cho phép, không cần duyệt)", ma=d["ma_lenh"], gio=d.get("gio_dang"))
+            doi = True
+        if d.get("trang_thai") in ("viet-kb", "loi", "khong-dat-kb") and d.get("job_id"):
+            j_sync = viec_studio(d["job_id"])
+            if j_sync.get("status") in ("queued", "generating", "merging", "done"):
+                cu_tt = d["trang_thai"]
+                d["trang_thai"] = "dang-lam"
+                d.pop("ly_do_bo", None)
+                ghi_nhat_ky("đồng bộ từ Studio (job đã duyệt/đang chạy)", ma=d["ma_lenh"], tu=cu_tt,
+                            studio=j_sync.get("status"), job=d["job_id"])
                 doi = True
-            if d.get("trang_thai") == "viet-kb" and giu_hang() and not d.get("gio_dang", "").startswith(bay_gio().strftime("%Y-%m-%d")):
-                continue                                    # giữ hàng: chưa chốt/duyệt kịch bản ngày sau (chưa cho lên Flow)
-            if d.get("trang_thai") == "viet-kb":           # chốt kịch bản TRƯỚC khi tạo video (tối đa 2 lần)
-                job = viec_studio(d["job_id"])
-                if job.get("status") == "error":
-                    d.update(trang_thai="loi", ly_do_bo=(job.get("error") or "")[:300])
-                    ghi_nhat_ky("Studio lỗi khi viết kịch bản", ma=d["ma_lenh"], loi=d["ly_do_bo"])
-                    doi = True
-                    continue
-                if job.get("status") != "review" or not job.get("plan"):
-                    continue                                  # Studio còn đang viết
-                if dang_dung():
-                    continue
-                kq = kiem_kich_ban(d, job)
-                dat_kb = bool(kq.get("dat")) and int(kq.get("diem_noi_dung") or 0) >= NGUONG_NOI_DUNG \
-                    and not kq.get("doi_meo") and not (set(kq.get("co_do") or []) & CO_DO_CHAN)
-                if dat_kb and studio_tam_dung():
-                    continue
-                if dat_kb and flow_q >= FLOW_TOI_DA:
-                    continue      # 16/12: Flow làm nối tiếp ~20–28 phút/việc – gửi dồn chỉ làm việc sau xếp hàng lâu; chờ bớt rồi gửi
-                if dat_kb and not d.get("gio_dang", "").startswith(bay_gio().strftime("%Y-%m-%d")) and hom_nay_chua_xong():
-                    continue      # anh 16/12: xong nội dung HÔM NAY rồi mới cho việc ngày sau lên Flow (kịch bản đã chấm, lưu sẵn)      # kịch bản đã chốt (lưu sẵn) – Flow hết credit/tạm dừng: chưa cho lên Flow, có credit là đi ngay
-                d.setdefault("kiem_kb", []).append({"lan": d.get("kb_lan", 1), "dat": dat_kb, "diem_noi_dung": kq.get("diem_noi_dung"),
-                                                    "ly_do": (kq.get("ly_do") or "")[:400], "job": d["job_id"]})
-                if dat_kb:
-                    edits = [e for e in (kq.get("sua_loi_thoai") or []) if isinstance(e, dict) and e.get("id") and e.get("dialogue")] \
-                        if PAGES[d["page"]]["skill"] == "giai-phap" else []
-                    try:                                  # có sửa lời thì Studio khớp lại hình (có thể lâu)
-                        r = api(f"/api/jobs/{d['job_id']}/approve", {"edits": edits}, timeout=900 if edits else 120)
-                    except Exception as e:  # noqa: BLE001
-                        r = {"error": f"{type(e).__name__}: {e}"}
-                    ok = bool((r or {}).get("ok")) or viec_studio(d["job_id"]).get("status") in ("queued", "generating",
-                                                                                                "merging", "done")
-                    flow_q += 1 if ok else 0
-                    d.update(trang_thai="dang-lam" if ok else "loi", **({} if ok else {"ly_do_bo": f"duyệt kịch bản lỗi: {r}"[:300]}))
-                    ghi_nhat_ky("chốt kịch bản – cho tạo video", ma=d["ma_lenh"], lan=d.get("kb_lan"), ok=ok,
-                                diem_noi_dung=kq.get("diem_noi_dung"), sua_loi=len(edits))
-                elif int(d.get("kb_lan") or 1) < 2 and not (set(kq.get("co_do") or []) & {"thu_y", "chua_benh"}):
-                    d["gop_y_kb"] = (kq.get("gop_y_viet_lai") or "; ".join(kq.get("loi") or []))[:1500]
-                    gui_lenh(d, thu)                          # lần 2: Studio viết lại theo góp ý (vẫn chưa tốn credit)
-                    ghi_nhat_ky("kịch bản chưa đạt – nhờ Studio viết lại (lần 2)", ma=d["ma_lenh"], gop_y=d["gop_y_kb"][:200])
-                else:
-                    d.update(trang_thai="khong-dat-kb", ly_do_bo=f"kịch bản không đạt sau {d.get('kb_lan')} lần kiểm: "
-                             + (kq.get("ly_do") or "")[:250])
-                    ghi_nhat_ky("bỏ – kịch bản không đạt (chưa tốn credit Flow)", ma=d["ma_lenh"], ly_do=d["ly_do_bo"][:200])
-                doi = True
-                continue
-            if d.get("trang_thai") in ("cho-studio-dang", "da-hen") and d.get("run_dir"):
-                doi = theo_doi_dang(d) or doi
-                continue
-            if d.get("trang_thai") not in ("dang-lam", "cho-duyet", "dat-cho-dang"):
-                continue
+        if d.get("trang_thai") == "viet-kb" and giu_hang() and not d.get("gio_dang", "").startswith(bay_gio().strftime("%Y-%m-%d")):
+            if doi:
+                _luu(f)
+            continue                                    # giữ hàng: chưa chốt/duyệt kịch bản ngày sau (chưa cho lên Flow)
+        if d.get("trang_thai") == "viet-kb":           # chốt kịch bản TRƯỚC khi tạo video (tối đa 2 lần)
             job = viec_studio(d["job_id"])
-            if d["trang_thai"] == "dang-lam":
-                if job.get("status") == "error" and "tắt giữa chừng" in (job.get("error") or "") and \
-                        bay_gio().timestamp() - float(job.get("updated") or job.get("finished") or 0) < 3600:
-                    continue      # lỗi tạm do Studio khởi động lại – Studio tự cho chạy lại; chưa coi là lỗi (15/12 20:10)
-                if job.get("status") == "error" and d.get("cho_studio_cuu") and \
-                        bay_gio().timestamp() - float(d.get("cho_studio_cuu_luc") or 0) < 3 * 3600:
-                    continue      # 16/12: phiên Studio đang cứu cảnh đã tạo trên Flow (giao diện chat mới) – chờ, không lập phiếu thay
-                if job.get("status") == "error":
+            if job.get("status") == "error":
+                d.update(trang_thai="loi", ly_do_bo=(job.get("error") or "")[:300])
+                ghi_nhat_ky("Studio lỗi khi viết kịch bản", ma=d["ma_lenh"], loi=d["ly_do_bo"])
+                _luu(f)
+                continue
+            if job.get("status") != "review" or not job.get("plan") or dang_dung():
+                if doi:
+                    _luu(f)
+                continue                                  # Studio còn đang viết
+            kq = kiem_kich_ban(d, job)
+            dat_kb = bool(kq.get("dat")) and int(kq.get("diem_noi_dung") or 0) >= NGUONG_NOI_DUNG \
+                and not kq.get("doi_meo") and not (set(kq.get("co_do") or []) & CO_DO_CHAN)
+            if dat_kb and studio_tam_dung():
+                if doi:
+                    _luu(f)
+                continue
+            if dat_kb and flow_q >= FLOW_TOI_DA:
+                if doi:
+                    _luu(f)
+                continue      # Flow đã đủ đệm việc nối tiếp – kịch bản đã chấm lưu sẵn, bớt việc Flow là đẩy lên ngay
+            if dat_kb and not d.get("gio_dang", "").startswith(bay_gio().strftime("%Y-%m-%d")) and hom_nay_chua_xong():
+                if doi:
+                    _luu(f)
+                continue      # còn phiếu HÔM NAY chưa vào Flow -> ưu tiên cho vào Flow trước; vào hết là đẩy ngày mai nối tiếp ngay
+            d.setdefault("kiem_kb", []).append({"lan": d.get("kb_lan", 1), "dat": dat_kb, "diem_noi_dung": kq.get("diem_noi_dung"),
+                                                "ly_do": (kq.get("ly_do") or "")[:400], "job": d["job_id"]})
+            if dat_kb:
+                edits = [e for e in (kq.get("sua_loi_thoai") or []) if isinstance(e, dict) and e.get("id") and e.get("dialogue")] \
+                    if PAGES[d["page"]]["skill"] == "giai-phap" else []
+                try:                                  # có sửa lời thì Studio khớp lại hình (có thể lâu)
+                    r = api(f"/api/jobs/{d['job_id']}/approve", {"edits": edits}, timeout=900 if edits else 120)
+                except Exception as e:  # noqa: BLE001
+                    r = {"error": f"{type(e).__name__}: {e}"}
+                ok = bool((r or {}).get("ok")) or viec_studio(d["job_id"]).get("status") in ("queued", "generating",
+                                                                                            "merging", "done")
+                flow_q += 1 if ok else 0
+                d.update(trang_thai="dang-lam" if ok else "loi", **({} if ok else {"ly_do_bo": f"duyệt kịch bản lỗi: {r}"[:300]}))
+                ghi_nhat_ky("chốt kịch bản – cho tạo video", ma=d["ma_lenh"], lan=d.get("kb_lan"), ok=ok,
+                            diem_noi_dung=kq.get("diem_noi_dung"), sua_loi=len(edits))
+            elif int(d.get("kb_lan") or 1) < 2 and not (set(kq.get("co_do") or []) & {"thu_y", "chua_benh"}):
+                d["gop_y_kb"] = (kq.get("gop_y_viet_lai") or "; ".join(kq.get("loi") or []))[:1500]
+                gui_lenh(d, thu)                          # lần 2: Studio viết lại theo góp ý (vẫn chưa tốn credit)
+                ghi_nhat_ky("kịch bản chưa đạt – nhờ Studio viết lại (lần 2)", ma=d["ma_lenh"], gop_y=d["gop_y_kb"][:200])
+            else:
+                d.update(trang_thai="khong-dat-kb", ly_do_bo=f"kịch bản không đạt sau {d.get('kb_lan')} lần kiểm: "
+                         + (kq.get("ly_do") or "")[:250])
+                ghi_nhat_ky("bỏ – kịch bản không đạt (chưa tốn credit Flow)", ma=d["ma_lenh"], ly_do=d["ly_do_bo"][:200])
+            _luu(f)
+            continue
+        if d.get("trang_thai") in ("cho-studio-dang", "da-hen") and d.get("run_dir"):
+            if theo_doi_dang(d) or doi:
+                _luu(f)
+            continue
+        if d.get("trang_thai") not in ("dang-lam", "cho-duyet", "dat-cho-dang"):
+            if doi:
+                _luu(f)
+            continue
+        job = viec_studio(d["job_id"])
+        if d["trang_thai"] == "dang-lam":
+            if job.get("status") == "error" and "tắt giữa chừng" in (job.get("error") or "") and \
+                    bay_gio().timestamp() - float(job.get("updated") or job.get("finished") or 0) < 3600:
+                if doi:
+                    _luu(f)
+                continue      # lỗi tạm do Studio khởi động lại – Studio tự cho chạy lại; chưa coi là lỗi (15/12 20:10)
+            if job.get("status") == "error" and d.get("cho_studio_cuu") and \
+                    bay_gio().timestamp() - float(d.get("cho_studio_cuu_luc") or 0) < 3 * 3600:
+                if doi:
+                    _luu(f)
+                continue      # 16/12: phiên Studio đang cứu cảnh đã tạo trên Flow (giao diện chat mới) – chờ, không lập phiếu thay
+            if _loi_tmp_tam(job):
+                if _run_hoan_tat(job.get("run_dir", "")):
+                    ghi_nhat_ky("lỗi .tmp tạm nhưng video đã xong – đưa sang chấm", ma=d["ma_lenh"], run=job.get("run_dir"))
+                    d.update(trang_thai="cho-duyet", run_dir=job["run_dir"])
+                    doi = True
+                elif bay_gio().timestamp() - float(job.get("updated") or job.get("finished") or 0) < 45 * 60:
+                    if doi:
+                        _luu(f)
+                    continue  # 16/12: _finish_async đang ghép ngoài khoá Flow, chờ xong rồi chấm
+                else:
                     d.update(trang_thai="loi", ly_do_bo=(job.get("error") or "")[:300])
                     ghi_nhat_ky("Studio lỗi", ma=d["ma_lenh"], loi=d["ly_do_bo"])
                     bao_loi(f"studio-loi-{d['ma_lenh']}", f"Studio LỖI khi tạo video {ten_page(d['page'])} "
                             f"{d['gio_dang'][5:16].replace('T', ' ')}: {d['ly_do_bo'][:200]}. Em sẽ lập phiếu thay nếu còn kịp.", 24)
-                    doi = True
+                    _luu(f)
                     continue
-                if job.get("status") != "done" or not job.get("run_dir"):
-                    continue
+            elif job.get("status") == "error":
+                d.update(trang_thai="loi", ly_do_bo=(job.get("error") or "")[:300])
+                ghi_nhat_ky("Studio lỗi", ma=d["ma_lenh"], loi=d["ly_do_bo"])
+                bao_loi(f"studio-loi-{d['ma_lenh']}", f"Studio LỖI khi tạo video {ten_page(d['page'])} "
+                        f"{d['gio_dang'][5:16].replace('T', ' ')}: {d['ly_do_bo'][:200]}. Em sẽ lập phiếu thay nếu còn kịp.", 24)
+                _luu(f)
+                continue
+            elif job.get("status") != "done" or not job.get("run_dir"):
+                if doi:
+                    _luu(f)
+                continue
+            else:
                 d.update(trang_thai="cho-duyet", run_dir=job["run_dir"])
                 doi = True
-            run_dir = STUDIO / d["run_dir"]
-            if d["trang_thai"] == "cho-duyet":
-                kq = cham_video(d, job)
-                diem_video = int(((kq.get("diem_phan") or {}).get("video")) or 0)
-                diem_nd = int(((kq.get("diem_phan") or {}).get("noi_dung")) or 0)   # thiếu điểm nội dung = không đăng
-                dat = bool(kq.get("dat")) and int(kq.get("diem") or 0) >= NGUONG_DIEM and diem_video >= NGUONG_VIDEO \
-                    and diem_nd >= NGUONG_NOI_DUNG and not (set(kq.get("co_do") or []) & CO_DO_CHAN)
-                d.update(diem=kq.get("diem"), diem_noi_dung=diem_nd, co_do=kq.get("co_do") or [],
-                         trang_thai=("dat-cho-dang" if tu_dang(d) else "cho-anh-duyet") if dat
-                         else ("cho-anh" if kq.get("co_do") else "khong-dat"))
-                if not dat and co_the_lam_lai(d, kq):
-                    lam_lai(d, kq)
-                elif not dat and not d.get("studio_dang") and d.get("run_dir_cu") and not (set(kq.get("co_do") or []) & CO_DO_CHAN):
-                    chon_ban_tot(d, kq)       # anh 15/12: tạo 2 lần vẫn lỗi thì dừng, chọn 1 trong 2 bản phù hợp hơn
-                if d.get("studio_dang"):          # Studio đã/đang tự đăng theo lệnh anh – điểm chỉ để rút kinh nghiệm
-                    d["trang_thai"] = "cho-studio-dang"
-                if d["trang_thai"] in DUOC_QUYET and not thu:
-                    moi_cho_anh.append(d)
-                ghi_nhat_ky("duyệt", ma=d["ma_lenh"], run=run_dir.name, diem=kq.get("diem"), dat=dat,
-                            co_do=kq.get("co_do"), ly_do=(kq.get("ly_do") or "")[:300])
-                doi = True
-            if d["trang_thai"] == "dat-cho-dang" and d.get("studio_dang"):
-                d["trang_thai"] = "cho-studio-dang"      # anh bảo Studio tự đăng video này (15/12 20:15) – em không đăng
-                doi = True
+        run_dir = STUDIO / d["run_dir"]
+        if d["trang_thai"] == "cho-duyet":
+            kq = cham_video(d, job)
+            diem_video = int(((kq.get("diem_phan") or {}).get("video")) or 0)
+            diem_nd = int(((kq.get("diem_phan") or {}).get("noi_dung")) or 0)   # thiếu điểm nội dung = không đăng
+            dat = bool(kq.get("dat")) and int(kq.get("diem") or 0) >= NGUONG_DIEM and diem_video >= NGUONG_VIDEO \
+                and diem_nd >= NGUONG_NOI_DUNG and not (set(kq.get("co_do") or []) & CO_DO_CHAN)
+            d.update(diem=kq.get("diem"), diem_noi_dung=diem_nd, co_do=kq.get("co_do") or [],
+                     trang_thai=("dat-cho-dang" if tu_dang(d) else "cho-anh-duyet") if dat
+                     else ("cho-anh" if kq.get("co_do") else "khong-dat"))
+            if not dat and co_the_lam_lai(d, kq):
+                lam_lai(d, kq)
+            elif not dat and not d.get("studio_dang") and d.get("run_dir_cu") and not (set(kq.get("co_do") or []) & CO_DO_CHAN):
+                chon_ban_tot(d, kq)       # anh 15/12: tạo 2 lần vẫn lỗi thì dừng, chọn 1 trong 2 bản phù hợp hơn
+            if kq.get("sua_thumbnail") and not d.get("studio_dang"):   # anh 16/12: thumbnail lỗi phải sửa trước khi đăng
+                lenh_sua_bia(d, run_dir, [str(x) for x in kq["sua_thumbnail"]][:6])
+            if d.get("studio_dang"):          # Studio đã/đang tự đăng theo lệnh anh – điểm chỉ để rút kinh nghiệm
+                d["trang_thai"] = "cho-studio-dang"
+            if d["trang_thai"] in DUOC_QUYET and not thu:
+                moi_cho_anh.append(d)
+            ghi_nhat_ky("duyệt", ma=d["ma_lenh"], run=run_dir.name, diem=kq.get("diem"), dat=dat,
+                        co_do=kq.get("co_do"), ly_do=(kq.get("ly_do") or "")[:300])
+            doi = True
+        if d["trang_thai"] == "dat-cho-dang" and d.get("studio_dang"):
+            d["trang_thai"] = "cho-studio-dang"      # anh bảo Studio tự đăng video này (15/12 20:15) – em không đăng
+            _luu(f)
+            continue
+        if d["trang_thai"] == "dat-cho-dang":
+            if dang_dung():
+                ghi_nhat_ky("DỪNG – không đăng", ma=d["ma_lenh"])
+                if doi:
+                    _luu(f)
                 continue
-            if d["trang_thai"] == "dat-cho-dang":
-                if dang_dung():
-                    ghi_nhat_ky("DỪNG – không đăng", ma=d["ma_lenh"])
-                    continue
+            gio = datetime.fromisoformat(d["gio_dang"])
+            st0 = doc_json(run_dir / "_facebook.json", {}) or {}
+            chua_hen = not (st0.get("posted") or st0.get("status") in ("pending", "posting", "scheduled"))
+            if gio < bay_gio() + timedelta(minutes=25) or (chua_hen and (trung_khe_page(d) or buoi_bi_chiem(d))):
+                # lỡ giờ -> đăng trễ (≤ TRE_TOI_DA) hoặc giờ trống kế tiếp; khe đã có phiếu thay -> giờ trống kế tiếp
+                tre = gio_tre(d) if not trung_khe_page(d) else None
+                if tre:
+                    moi = tre.isoformat(timespec="minutes")
+                else:
+                    khe = [k for k in khe_trong(bay_gio() + timedelta(minutes=30), bay_gio() + timedelta(days=2))
+                           if k["page"] == d["page"]]
+                    if not khe:
+                        if doi:
+                            _luu(f)
+                        continue
+                    moi = khe[0]["gio_dang"]
+                ghi_nhat_ky("đổi giờ đăng (video xong muộn)", ma=d["ma_lenh"], tu=d["gio_dang"], sang=moi)
+                d["gio_dang"] = moi
                 gio = datetime.fromisoformat(d["gio_dang"])
-                st0 = doc_json(run_dir / "_facebook.json", {}) or {}
-                chua_hen = not (st0.get("posted") or st0.get("status") in ("pending", "posting", "scheduled"))
-                if gio < bay_gio() + timedelta(minutes=25) or (chua_hen and (trung_khe_page(d) or buoi_bi_chiem(d))):
-                    # lỡ giờ -> đăng trễ (≤ TRE_TOI_DA) hoặc giờ trống kế tiếp; khe đã có phiếu thay -> giờ trống kế tiếp
-                    tre = gio_tre(d) if not trung_khe_page(d) else None
-                    if tre:
-                        moi = tre.isoformat(timespec="minutes")
-                    else:
-                        khe = [k for k in khe_trong(bay_gio() + timedelta(minutes=30), bay_gio() + timedelta(days=2))
-                               if k["page"] == d["page"]]
-                        if not khe:
-                            continue
-                        moi = khe[0]["gio_dang"]
-                    ghi_nhat_ky("đổi giờ đăng (video xong muộn)", ma=d["ma_lenh"], tu=d["gio_dang"], sang=moi)
-                    d["gio_dang"] = moi
-                    gio = datetime.fromisoformat(d["gio_dang"])
-                st = doc_json(run_dir / "_facebook.json", {}) or {}
-                if st.get("posted") or st.get("status") in ("pending", "posting", "scheduled"):
-                    d["trang_thai"] = "da-hen" if (st.get("posted") or st.get("status") == "scheduled") else "cho-studio-dang"
-                    doi = True
-                    continue
-                if thu:
-                    ghi_nhat_ky("THỬ – sẽ hẹn đăng", ma=d["ma_lenh"], gio=d["gio_dang"])
-                    continue
-                thay_caption(run_dir, doc_json(DUYET / f"{run_dir.name}.json", {}) or {}, d)
-                r = api("/api/facebook", {"run": run_dir.name, "pages": [PAGES[d["page"]]["aid"]], "mode": "fb-schedule",
-                                          "at": gio.strftime("%Y-%m-%dT%H:%M")})
-                ok = bool((r or {}).get("ok"))
-                d["trang_thai"] = "cho-studio-dang" if ok else "loi-dang"   # Studio mới NHẬN lệnh – chưa lên Facebook
-                if not ok:
-                    bao_loi(f"loi-dang-{d['ma_lenh']}", f"HẸN ĐĂNG LỖI: video {ten_page(d['page'])} {d['gio_dang'][5:16].replace('T', ' ')} "
-                            f"– Studio trả về: {str(r)[:200]}. Video đã làm xong nhưng chưa lên lịch Facebook.", 24)
-                d["ket_qua_dang"] = r
-                ghi_nhat_ky("hẹn đăng", ma=d["ma_lenh"], run=run_dir.name, page=d["page"], gio=d["gio_dang"], ok=ok,
-                            tra_ve=str(r)[:200])
-                doi = True
+            st = doc_json(run_dir / "_facebook.json", {}) or {}
+            if st.get("posted") or st.get("status") in ("pending", "posting", "scheduled"):
+                d["trang_thai"] = "da-hen" if (st.get("posted") or st.get("status") == "scheduled") else "cho-studio-dang"
+                _luu(f)
+                continue
+            if d.get("sua_thumbnail") and not bia_da_sua(d, run_dir):
+                if gio - bay_gio() > timedelta(minutes=30):
+                    if doi:
+                        _luu(f)
+                    continue      # chờ Studio sửa bìa (anh 16/12); còn ≤30 phút thì đăng để giữ đủ buổi và báo anh
+                bao_loi(f"bia-chua-sua-{d['ma_lenh']}", f"Bìa video {ten_page(d['page'])} {d['gio_dang'][5:16].replace('T', ' ')} "
+                        f"CHƯA được sửa ({'; '.join(d['sua_thumbnail'])[:200]}). Em vẫn đăng để giữ đủ buổi; Studio sửa xong "
+                        "thì đổi ảnh bìa trên Facebook.", 24)
+            if thu:
+                ghi_nhat_ky("THỬ – sẽ hẹn đăng", ma=d["ma_lenh"], gio=d["gio_dang"])
+                continue
+            thay_caption(run_dir, doc_json(DUYET / f"{run_dir.name}.json", {}) or {}, d)
+            r = api("/api/facebook", {"run": run_dir.name, "pages": [PAGES[d["page"]]["aid"]], "mode": "fb-schedule",
+                                      "at": gio.strftime("%Y-%m-%dT%H:%M")})
+            ok = bool((r or {}).get("ok"))
+            if ok:
+                try:
+                    xep_binh_luan(d, run_dir)
+                except Exception as e:  # noqa: BLE001
+                    ghi_nhat_ky("xếp bình luận lỗi", ma=d["ma_lenh"], loi=str(e)[:150])
+            d["trang_thai"] = "cho-studio-dang" if ok else "loi-dang"   # Studio mới NHẬN lệnh – chưa lên Facebook
+            if not ok:
+                bao_loi(f"loi-dang-{d['ma_lenh']}", f"HẸN ĐĂNG LỖI: video {ten_page(d['page'])} {d['gio_dang'][5:16].replace('T', ' ')} "
+                        f"– Studio trả về: {str(r)[:200]}. Video đã làm xong nhưng chưa lên lịch Facebook.", 24)
+            d["ket_qua_dang"] = r
+            ghi_nhat_ky("hẹn đăng", ma=d["ma_lenh"], run=run_dir.name, page=d["page"], gio=d["gio_dang"], ok=ok,
+                        tra_ve=str(r)[:200])
+            doi = True
         if doi:
-            ghi_json(f, ds)
+            _luu(f)
     if moi_cho_anh:
         bao_anh(moi_cho_anh)
     lap_khe(thu)
@@ -1245,26 +1552,50 @@ def lam_duyet(thu: bool):
         kiem_dang_deu()
 
 
+BINH_LUAN = ROOT / "lenh" / "binh-luan"
+GIAN_BL = {"ghim": 3, "hoi": 15, "gia_tri": 40, "luu_y": 75, "mua": 150}     # phút sau giờ đăng (file 04 mục 7.2)
+
+
+def xep_binh_luan(d: dict, run_dir: Path) -> None:
+    """Anh 16/12: mỗi bài Page tự bình luận 3–5 cái. Lấy bộ bình luận từ kết quả duyệt video, xếp giờ giãn cách
+    vào lenh/binh-luan/<run>.json. Công cụ đăng (khi Studio rảnh / Graph API) đọc hàng chờ này."""
+    kq = doc_json(DUYET / f"{run_dir.name}.json", {}) or {}
+    ds = [x for x in (kq.get("binh_luan_tu_dang") or []) if isinstance(x, dict) and (x.get("noi_dung") or "").strip()]
+    if not ds and kq.get("binh_luan_ghim_de_xuat"):
+        ds = [{"loai": "hoi", "noi_dung": kq["binh_luan_ghim_de_xuat"]}]
+    if not ds:
+        return
+    gio = datetime.fromisoformat(d["gio_dang"])
+    hang = [{"loai": x.get("loai") or "khac", "noi_dung": x["noi_dung"].strip()[:600],
+             "luc": (gio + timedelta(minutes=GIAN_BL.get(x.get("loai"), 30 + 20 * i))).isoformat(timespec="minutes"),
+             "ghim": x.get("loai") == "ghim", "trang_thai": "cho"} for i, x in enumerate(ds[:5])]
+    ghi_json(BINH_LUAN / f"{run_dir.name}.json", {"run": run_dir.name, "page": d["page"], "aid": PAGES[d["page"]]["aid"],
+                                                  "gio_dang": d["gio_dang"], "binh_luan": hang})
+    ghi_nhat_ky("xếp bình luận tự đăng", ma=d["ma_lenh"], so=len(hang))
+
+
 def den_lap(tu: datetime) -> datetime:
-    """LÀM TRƯỚC 1 NGÀY (anh đồng ý 15/12 ~17:45): luôn lập phiếu tới HẾT NGÀY MAI (ít nhất 24 giờ). Studio làm trước
-    theo sức, anh duyệt buổi tối, em hẹn giờ sẵn trên Facebook – máy tắt/mất điện hôm sau thì Facebook vẫn tự đăng."""
-    het_mai = datetime.combine(bay_gio().date() + timedelta(days=1), dtime(23, 59))
-    return max(tu + timedelta(hours=24), het_mai)
+    """LUÔN TẠO VIDEO SẴN TRƯỚC (anh 15/12 & 16/12 11:30): luôn lập phiếu ít nhất tới HẾT NGÀY MAI,
+    và từ 18:00 trở đi giữ thêm đệm 36 giờ tới để Flow luôn có việc nối tiếp, hẹn giờ sẵn trên Facebook."""
+    now = bay_gio()
+    het_mai = datetime.combine(now.date() + timedelta(days=1), dtime(23, 59))
+    dem = now + timedelta(hours=36) if now.hour >= 18 else tu + timedelta(hours=24)
+    return max(tu + timedelta(hours=24), het_mai, dem)
 
 
 GIU_HANG = ROOT / "nhat-ky" / ".giu-hang"
 
 
 def hom_nay_chua_xong() -> list[str]:
-    """Anh 16/12 ~09:20: "em cần đảm bảo nội dung hôm nay đã rồi mới làm đến ngày tiếp theo".
-    Còn phiếu nào của HÔM NAY (giờ đăng chưa quá 3 tiếng) đang chờ chốt/tạo/chấm thì chưa cho việc ngày sau lên Flow."""
+    """Anh 16/12 09:20 + 11:30: ưu tiên đưa hết phiếu HÔM NAY vào Flow trước, rồi đẩy ngay ngày mai nối tiếp
+    để Flow chạy liên tục không rảnh và video luôn được tạo sẵn hẹn giờ trên Facebook.
+    Chỉ chặn việc ngày mai lên Flow khi còn phiếu HÔM NAY chưa vào Flow (cho-gui / viet-kb)."""
     hom_nay = bay_gio().strftime("%Y-%m-%d")
-    moc = (bay_gio() - timedelta(hours=3)).isoformat(timespec="minutes")
     con = []
     for _, ds in moi_lenh(3):
         for d in ds:
             g = str(d.get("gio_dang", ""))
-            if g[:10] == hom_nay and g >= moc and d.get("trang_thai") in ("viet-kb", "dang-lam", "cho-duyet", "cho"):
+            if g[:10] == hom_nay and d.get("trang_thai") in ("cho-gui", "viet-kb"):
                 con.append(d.get("ma_lenh", ""))
     return con
 
@@ -1294,7 +1625,7 @@ def lap_khe(thu: bool) -> None:
     if moc.exists() and bay_gio().timestamp() - moc.stat().st_mtime < 55 * 60:
         return
     moc.write_text(bay_gio().isoformat(timespec="seconds"), encoding="utf-8")
-    tu = bay_gio() + max(timedelta(hours=2), timedelta(minutes=hang_cho() * 35 + 95))
+    tu = bay_gio() + max(timedelta(hours=2), timedelta(minutes=hang_flow() * 26 + 95))
     trong = khe_trong(tu, den_lap(tu), page_chay(thu))
     if not trong:
         return
@@ -1308,6 +1639,33 @@ def trung_khe_page(d: dict) -> bool:
     video mà khe đã được lấp bằng phiếu thay) -> phải dời giờ, không đăng chồng."""
     ts = datetime.fromisoformat(d["gio_dang"]).timestamp()
     return any(abs(x - ts) < 40 * 60 for x in lich_ca_he(bo_ma=d.get("ma_lenh", "")).get(PAGES[d["page"]]["aid"], []))
+
+
+def anh_bia(run_dir: Path) -> Path | None:
+    ds = sorted(p for p in run_dir.glob("*-thumbnail.jpg"))
+    return ds[0] if ds else None
+
+
+def bia_da_sua(d: dict, run_dir: Path) -> bool:
+    """Ảnh bìa đã được Studio làm lại sau lúc em ra lệnh sửa?"""
+    f = anh_bia(run_dir)
+    return bool(f and f.stat().st_mtime > float(d.get("sua_thumbnail_luc") or 0) + 5)
+
+
+def lenh_sua_bia(d: dict, run_dir: Path, loi: list[str]) -> None:
+    """Anh 16/12: "video … có thumbnail lỗi, em cần sửa lại ngay". Ghi lệnh sửa bìa cho phiên Studio + báo Telegram."""
+    d.update(sua_thumbnail=loi, sua_thumbnail_luc=time.time())
+    dong = (f"\n## {bay_gio():%d/%m/%Y %H:%M} – SỬA THUMBNAIL trước khi đăng ({ten_page(d['page'])} "
+            f"{d['gio_dang'][5:16].replace('T', ' ')})\n"
+            f"- [ ] Run `{run_dir.name}` (phiếu {d['ma_lenh']}): " + "; ".join(loi) + "\n"
+            "- Làm lại bìa theo chuẩn mục 16/12 16:30: ảnh nền phủ kín 1080×1920, không người thừa, chữ cách đúng; "
+            "Có Lãi phải có con số tiền. Ghi đè *-thumbnail.jpg (sao lưu bản cũ). Bên Quản lý giữ chưa hẹn đăng "
+            "tới khi bìa mới có (chậm nhất 30 phút trước giờ đăng thì vẫn đăng).\n")
+    with CHO_STUDIO.open("a", encoding="utf-8") as fh:
+        fh.write(dong)
+    ghi_nhat_ky("ra lệnh Studio sửa thumbnail", ma=d["ma_lenh"], run=run_dir.name, loi=loi)
+    bao_loi(f"sua-bia-{d['ma_lenh']}", f"Thumbnail video {ten_page(d['page'])} {d['gio_dang'][5:16].replace('T', ' ')} có lỗi: "
+            + "; ".join(loi)[:300] + ". Em đã ghi lệnh sửa cho Studio (lenh/cho-studio.md) và giữ chưa đăng tới khi sửa xong.", 24)
 
 
 def bao_anh(ds: list[dict]) -> None:
@@ -1459,11 +1817,99 @@ def khop() -> dict:
 
 
 # ------------------------------------------------------------------ báo cáo ngày
+def hoc_tu_gop_y() -> None:
+    """Mỗi tối: gom góp ý MỚI của anh (lenh/gop-y-anh.jsonl) vào sổ tay kien-thuc/11 – thành luật lâu dài.
+    Anh 16/12: "khi anh feedback thì em sẽ luôn cập nhật để hoàn thiện skill của mình, để luôn phát triển"."""
+    if not GOP_Y_ANH.exists() or not SO_TAY.exists():
+        return
+    dong = [x for x in GOP_Y_ANH.read_text(encoding="utf-8").splitlines() if x.strip()]
+    da = int((HOC_MOC.read_text(encoding="utf-8").strip() or "0")) if HOC_MOC.exists() else 0
+    moi = [json.loads(x) for x in dong[da:]]
+    moi = [x for x in moi if x.get("ghi_chu") or x.get("anh_sua_caption") or x.get("anh") != "duyet"
+           or not (x.get("em_cham") or {}).get("em_cho_dat")]
+    if not moi:
+        HOC_MOC.write_text(str(len(dong)), encoding="utf-8")
+        return
+    cu = SO_TAY.read_text(encoding="utf-8")
+    prompt = ("Em là Agent Quản lý Kênh. Dưới đây là SỔ TAY GÓP Ý CỦA ANH (chủ kênh) hiện tại và các quyết định/góp ý MỚI "
+              "anh bấm trong app. Hãy trả về TOÀN BỘ sổ tay đã cập nhật (Markdown, bắt đầu bằng '# '):\n"
+              "- Giữ nguyên mọi luật cũ; thêm luật mới rút ra từ góp ý mới vào đúng mục, ghi ngày (DD/MM) và trích ngắn lời anh.\n"
+              "- Anh bỏ/sửa video mà em chấm đạt → rút ra lỗi em đã bỏ sót, ghi thành luật chấm cụ thể (kiểm được).\n"
+              "- Anh sửa caption → rút ra gu caption của anh.\n"
+              "- Luật mới trái luật cũ thì luật mới thắng, ghi rõ thay thế.\n"
+              "- Không bịa điều anh không nói. Ngắn gọn, mỗi luật 1 dòng.\n\n"
+              "## Sổ tay hiện tại\n" + cu + "\n\n## Góp ý mới\n```json\n"
+              + json.dumps(moi, ensure_ascii=False, indent=1)[:20000] + "\n```\n")
+    txt = str(hoi_claude(prompt, tho=True, max_turns=5)).strip()
+    i = txt.find("# ")
+    if i < 0 or len(txt) < len(cu) * 0.8:         # trả về hỏng/ngắn hơn hẳn (mất luật cũ) -> không ghi đè
+        ghi_nhat_ky("học từ góp ý anh – bỏ qua (kết quả không hợp lệ)", so_gop_y=len(moi))
+        return
+    (NHAT_KY / f"so-tay-truoc-{bay_gio():%Y%m%d-%H%M}.md").write_text(cu, encoding="utf-8")   # bản cũ để đối chiếu
+    SO_TAY.write_text(txt[i:].rstrip() + "\n", encoding="utf-8")
+    HOC_MOC.write_text(str(len(dong)), encoding="utf-8")
+    ghi_nhat_ky("học từ góp ý anh – cập nhật sổ tay", so_gop_y=len(moi), file=str(SO_TAY.name))
+
+
+HOC_WEB = ROOT / "kien-thuc" / "14-hoc-moi-ngay.md"
+# Anh 16/12: "em luôn phải trau dồi bằng mọi cách như search tìm kiếm thông tin, từ các nền tảng, các bài viết,
+# và đặc biệt ở phần nội dung để làm fanpage win". Mỗi tối 1 chủ đề, xoay vòng; nội dung chiếm phần lớn.
+CHU_DE_HOC = [
+    "NỘI DUNG: mẹo chăn nuôi heo/gà/vịt hộ nhỏ đang được người Việt quan tâm tuần này (vấn đề thật, theo mùa, thời tiết), "
+    "nguồn: báo nông nghiệp, khuyến nông, nhóm/diễn đàn chăn nuôi, video nhiều view",
+    "NỘI DUNG: công thức hook 3 giây đầu và cấu trúc Reels/video ngắn giữ chân tốt (bài phân tích, số liệu nền tảng)",
+    "BÌNH LUẬN & CỘNG ĐỒNG: cách Page trả lời bình luận, câu hỏi mở gây trao đổi kinh nghiệm, quản lý cộng đồng ngành nông nghiệp",
+    "NỘI DUNG: góc tiền – chi phí, giá heo hơi, giá cám, cách tiết kiệm của hộ nuôi (cho page Nuôi Heo Có Lãi)",
+    "LUẬT META: thay đổi mới về phân phối Reels, nhãn AI, mồi tương tác, nội dung không nguyên bản (chỉ nguồn chính thức của Meta)",
+    "NỘI DUNG: nái sinh sản và heo con – vấn đề người nuôi đang hỏi nhiều (không thuốc, không liều; gắn cờ cần bác sĩ thú y)",
+    "XU HƯỚNG: video chăn nuôi/nông thôn đang lên trên Facebook, TikTok, YouTube Shorts Việt Nam – học công thức, không chép",
+]
+
+
+def hoc_web() -> None:
+    """Mỗi tối học 1 chủ đề trên web, ghi bài học CÓ LINK NGUỒN + độ tin cậy vào kien-thuc/14 (nối thêm).
+    Không có link thì không ghi (bài học 16/12: Antigravity tự ghi kiến thức không nguồn)."""
+    hom_nay = bay_gio()
+    if HOC_WEB.exists() and f"## {hom_nay:%d/%m/%Y}" in HOC_WEB.read_text(encoding="utf-8"):
+        return
+    chu_de = CHU_DE_HOC[hom_nay.toordinal() % len(CHU_DE_HOC)]
+    cu = HOC_WEB.read_text(encoding="utf-8")[-6000:] if HOC_WEB.exists() else ""
+    prompt = (f"Em là Agent Quản lý Kênh 6 fanpage chăn nuôi Thu Thảo (mục tiêu: 1 page WIN, page chủ lực Nuôi Heo Có Lãi). "
+              f"Hôm nay {hom_nay:%d/%m/%Y}. Dùng WebSearch/WebFetch tìm hiểu chủ đề:\n  {chu_de}\n"
+              "Đọc kien-thuc/13-chien-luoc-6-page.md và kien-thuc/01-facebook-phan-phoi-va-chinh-sach.md để biết bối cảnh/luật.\n"
+              "Trả về Markdown, bắt đầu bằng dòng '## " + f"{hom_nay:%d/%m/%Y}" + " · <chủ đề ngắn>', gồm 3–6 bài học:\n"
+              "- Mỗi bài học: 1–2 câu điều học được → 1 câu 'Áp dụng:' cụ thể cho page nào/khâu nào (lệnh sản xuất, hook, "
+              "caption, bình luận, giờ đăng) · '[nguồn](url)' · 'tin cậy: cao|trung bình|thấp'.\n"
+              "- BẮT BUỘC có link thật đã mở được. Không có nguồn thì bỏ. Không bịa số. Ghi rõ số là của ai, đo khi nào.\n"
+              "- Lọc qua luật Meta: không học mồi tương tác, tương tác giả, chép đối thủ, tuyên bố chữa bệnh, tên thuốc/liều.\n"
+              "- Không lặp bài học đã có:\n" + cu + "\n")
+    txt = str(hoi_claude(prompt, timeout=1800, tho=True, max_turns=40, web=True)).strip()
+    i = txt.find("## ")
+    if i < 0 or "](http" not in txt:
+        ghi_nhat_ky("học web – bỏ qua (không có nguồn)", chu_de=chu_de[:60])
+        return
+    if not HOC_WEB.exists():
+        HOC_WEB.write_text("# 14 · Học mỗi ngày từ web (tự động, có nguồn)\n\nMỗi tối em học 1 chủ đề (dieu_phoi.hoc_web). "
+                           "Bài học tin cậy thấp chỉ để thử, chưa thành luật. Báo cáo thứ Hai chọn bài học đáng đưa vào "
+                           "chiến lược (file 13).\n", encoding="utf-8")
+    with HOC_WEB.open("a", encoding="utf-8") as fh:
+        fh.write("\n" + txt[i:].rstrip() + "\n")
+    ghi_nhat_ky("học web – ghi bài học mới", chu_de=chu_de[:60], file=HOC_WEB.name)
+
+
 def lam_toi():
     try:
         kiem_cuoi_ngay()
     except Exception as e:  # noqa: BLE001
         ghi_nhat_ky("kiểm cuối ngày lỗi", loi=str(e)[:200])
+    try:
+        hoc_tu_gop_y()
+    except Exception as e:  # noqa: BLE001
+        ghi_nhat_ky("học từ góp ý anh lỗi", loi=str(e)[:200])
+    try:
+        hoc_web()
+    except Exception as e:  # noqa: BLE001
+        ghi_nhat_ky("học web lỗi", loi=str(e)[:200])
     hom_nay = bay_gio().strftime("%Y-%m-%d")
     dong = [f"# Báo cáo ngày {bay_gio():%d/%m/%Y} – Agent Quản lý Kênh", "",
             f"*Tạo tự động lúc {bay_gio():%H:%M}. Nút dừng: {'**ĐANG DỪNG**' if dang_dung() else 'không'}.*", "",

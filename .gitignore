@@ -11,3 +11,7 @@ lenh/
 .coccoc-automation/
 __pycache__/
 *.pyc
+
+# Bản sao lồng cả dự án (tạo 16/12 10:33, có bi-mat/) – KHÔNG BAO GIỜ đưa lên
+/Làm video AI 2/
+DUNG-TU-DONG.txt

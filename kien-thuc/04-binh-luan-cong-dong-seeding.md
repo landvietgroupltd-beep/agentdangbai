@@ -139,3 +139,70 @@ Agent đối chiếu nhật ký ẩn mỗi tuần để **bỏ ẩn những bìn
    - **Không trả lời "người thật"** khi đó là video AI.
 2. **Ai trực bình luận.** Agent soạn câu trả lời, nhưng ai là người bấm duyệt, và duyệt vào những giờ nào?
 3. **Danh sách từ khoá chặn** ban đầu.
+
+---
+
+## 7. Tự bình luận 3–5 bình luận, tự trả lời và thả cảm xúc (anh chốt 16/12/2026)
+
+Anh dặn 16/12: "mỗi khi đăng bài đều cần Tự Bình Luận ở bài viết từ 3-5 bình luận". Cần thêm câu hỏi gây tương tác, trao đổi kinh nghiệm, mang lại giá trị, các bước thực hiện mẹo, tự trả lời bình luận phù hợp và thả cảm xúc. Mục này là **quy trình anh đã chốt** cho phần bình luận của chính Page. Nó thay ý "chưa có quy trình" ở quy tắc 2 cho đúng những việc dưới đây, không gồm việc khác.
+
+### 7.1 Nguồn và độ tin cậy (tra 16/12/2026)
+- Meta không cấm Page bình luận trên bài của mình. Luật Spam cấm đăng hoặc tương tác **với tần suất rất cao**, kể cả làm tay hay tự động, để thổi phồng lượt xem. Luật "Hành vi không xác thực" cấm tương tác giả. ([Spam](https://transparency.meta.com/policies/community-standards/spam/), [Inauthentic behavior](https://transparency.meta.com/policies/community-standards/inauthentic-behavior)). Độ tin cậy: **cao**.
+  - ⇒ 3–5 bình luận **có giá trị, khác nhau, giãn giờ** là được.
+  - ⇒ Đăng dồn 5 cái trong 1 phút, hay dùng chung một mẫu cho cả 18 bài/ngày, là dấu hiệu spam.
+- Bình luận 1 chữ hay chỉ emoji gần như không có giá trị xếp hạng. Bình luận dài mở ra trao đổi thật có giá trị hơn. UTIS (khảo sát người xem, 01/2026) chấm theo việc video hợp sở thích người xem ([ContentStudio](https://contentstudio.io/blog/facebook-algorithm), [postgun](https://postgun.ai/blog/facebook-reels-algorithm-now-ranks-comments-higher)). Độ tin cậy: **trung bình**, nguồn là blog tiếp thị.
+  - ⇒ Bình luận của chính Page **không thay được** bình luận thật. Nó dùng để cho người xem thông tin và mở lời trao đổi.
+  - ⇒ Thứ kéo phân phối là **người xem trả lời, và Page trả lời lại nhanh**.
+- Tự trả lời và thả cảm xúc đúng đường chính thức là **Graph API**: `POST /{object-id}/comments`, `POST /{comment-id}/likes`, quyền `pages_manage_engagement` và `pages_read_engagement` ([Meta Pages API – Comments](https://developers.facebook.com/docs/pages-api/comments-mentions)). Độ tin cậy: **cao**.
+  - Điều khiển giao diện bằng công cụ tự động trái Điều khoản 3.2.3 (file 01 mục 6). Chỉ dùng tạm tới khi anh tạo xong app, 1 cửa sổ, khi Studio rảnh.
+  - Kinh nghiệm của nhà phát triển (chưa phải luật Meta): Page bỗng trả lời gần hết bình luận mới, đều tăm tắp, dễ bị soát. ⇒ Trả lời có độ trễ tự nhiên, câu khác nhau.
+
+### 7.2 3–5 bình luận Page tự đăng mỗi bài
+Bộ bình luận được soạn ngay lúc duyệt video (`tu-chay/duyet.md` → `binh_luan_tu_dang`), không tốn thêm lượt gọi.
+
+| # | Loại | Nội dung | Khi đăng |
+|---|---|---|---|
+| 1 | `ghim` | 📌 Các bước 1-2-3, đúng lượng và số trong video. **Ghim lên đầu** | Ngay khi bài lên (≤ 5 phút) |
+| 2 | `hoi` | 1 câu hỏi kinh nghiệm thật về chính nhà người xem (ngân hàng câu hỏi ở mục 1) | +10–20 phút |
+| 3 | `gia_tri` | 1 điều bổ sung có ích video chưa nói. Phải chắc đúng, không bịa số | +30–50 phút |
+| 4 | `luu_y` (tuỳ chọn) | Sai lầm hay gặp khi làm mẹo | +60–90 phút |
+| 5 | `mua` (tuỳ chọn) | Liên hệ thời tiết, mùa vụ tuần này | +2–3 giờ |
+
+Cấm trong mọi bình luận:
+- Mồi tương tác: "bình luận 1", "gõ CÓ", "thả tim nếu…", "chia sẻ để nhận".
+- Đòi inbox, link, báo giá, tên thuốc, liều.
+- Chép nguyên caption, hay dùng lại câu của bài khác.
+- Bài thú y chỉ nói chăm sóc và nhắc "nhờ bác sĩ thú y xem trực tiếp".
+
+### 7.3 Tự trả lời bình luận của người xem
+Phân loại theo bảng mục 2.
+
+**Em tự trả lời** (anh chốt 16/12):
+- **Khen, cảm ơn.** Cảm ơn và hỏi thêm 1 câu nhỏ. Mỗi lần một câu khác.
+- **Hỏi cách làm, hỏi lượng.** Trả lời đúng số trong kịch bản đã duyệt. Không có trong kịch bản thì: "Em hỏi kỹ rồi trả lời anh sau ạ".
+- **Chia sẻ kinh nghiệm.** Cảm ơn, hỏi thêm 1 chi tiết, ghi vào danh sách ý tưởng làm video trả lời.
+
+**Luôn để anh duyệt** trong app, em chỉ soạn nháp:
+- Hỏi bệnh, thuốc, liều, tiêm.
+- Hỏi mua, giá, đại lý.
+- Chê hay phản bác.
+- Hỏi "có phải AI không".
+- Khiếu nại.
+
+**Không làm:** ẩn, xoá bình luận; chặn người; nhắn tin riêng cho khách. Các việc này vẫn chờ anh chốt riêng. Bản nháp "Bình luận → Inbox" do Antigravity viết 16/12 **không dùng**.
+
+**Nhịp trả lời:**
+- 60 phút đầu: trả lời mọi bình luận an toàn.
+- Ngày đầu: trong 2 giờ. Sau đó: trong 24 giờ.
+- Giãn 1–5 phút giữa các câu trả lời, không trả lời hàng loạt cùng lúc.
+
+### 7.4 Thả cảm xúc
+- Page thả "Thích" hoặc "Yêu thích" cho bình luận thật có thiện ý: khen, hỏi, chia sẻ.
+- Không thả cho spam, chê bai hay bình luận cần anh duyệt.
+- Không dùng tài khoản cá nhân hay nick phụ.
+
+### 7.5 Đo hiệu quả (báo cáo thứ Hai)
+- Bình luận thật trên 1.000 lượt xem, trước và sau khi bật mục 7.
+- Tỷ lệ bình luận người xem được Page trả lời, và thời gian trả lời trung vị.
+- Câu hỏi `hoi` nào được trả lời nhiều nhất thì đưa vào ngân hàng câu hỏi.
+- Bình luận mồi bị hạ: theo dõi Trạng thái tài khoản. Có cảnh báo spam thì **dừng mục 7 ngay** và báo anh.

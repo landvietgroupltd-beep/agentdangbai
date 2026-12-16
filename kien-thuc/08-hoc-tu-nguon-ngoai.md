@@ -181,3 +181,13 @@ Bản anh gửi trùng phần lớn với 1.1. Bảng dưới chỉ ghi **nhữn
 | An toàn: **2FA, Business Manager**, không reup, không like ảo | ✅ Lấy (Cao) | Việc anh tự làm: bật 2FA cho mọi tài khoản admin page, và kiểm quyền trong Business portfolio. Em không đụng vào phiên đăng nhập (quy tắc 7). |
 | Kiếm tiền: bật kiếm tiền nội dung, affiliate, nhận booking, bán sản phẩm của mình | ⚠ Theo thứ tự | (1) **Sản phẩm của Thu Thảo** là mục tiêu chính (anh sẽ gửi thông tin). (2) Kiếm tiền nội dung: mục "Thu nhập" đã có trong Business Suite, nhưng phải kiểm điều kiện và luật nhãn AI trước. (3) Affiliate và booking: chưa làm, vì dễ loãng niềm tin. |
 | Công thức: Hiểu người xem → Học người giỏi → Nói điều người xem quan tâm → Đúng định dạng → Đăng đều 30 ngày. Phễu Nhận diện → Niềm tin → Chuyển đổi | ✅ Lấy làm **khung** cho `CHIEN-LUOC-TU-DONG.md` | |
+
+
+## Cập nhật tự học web 16/12/2026 (Thuật toán Facebook Reels 2026 · Hook 1,3 giây · Comment-to-Inbox)
+
+> ⚠ **CHƯA KIỂM – không dùng làm luật.** Mục này do Antigravity (Gemini) tự viết ngày 16/12, lúc Claude hết hạn mức. Không có link nguồn. Các con số "1,3 giây" và "9–12 bài" chưa được xác minh. Phần Comment-to-Inbox trái quy tắc 2 (chưa có quy trình anh chốt). Đợi soát lại theo file 01.
+- **1,3 giây mở đầu (Triple Stack):** Visual Pattern Interrupt (hình động/tương phản ngay frame 0) + Chữ bìa ngắn đậm + Open Loop sát nỗi đau. Đẩy **chứng cứ/thao tác thật ngay giây 3–5** (đã xoá câu đệm xin tim ở Cảnh 2 `style_nguoi_noi.py`).
+- **Mốc phân phối Reels 2026:** Giữ chân giữa video ≥ 50%, tạo mini-payoff mỗi 3–5 giây, cắt sạch câu xin tương tác ở giây cuối để tăng tỷ lệ **Replay Loop** và ưu tiên **"món đáng gửi"** kích **Share-to-DM**.
+- **Interest Graph 9–12 bài:** Giữ tuyệt đối đúng vai kênh trong chuỗi 9–12 Reels liên tiếp để AI Meta nhận đúng tệp chủ trại nuôi heo.
+- **Comment-to-Inbox chuẩn Meta 2026:** Dùng Meta Business Suite chính thống (`Bình luận thành tin nhắn`), từ khoá gắn tài liệu thật (cấm `"mẹo hay"`, `"."`), **Tin 1 theo kiểu Two-Way Handshake** (giao tài liệu thật không xả link + 1 câu hỏi mở nhẹ để mở cửa sổ chat 24h), xoay vòng 3 mẫu trả lời công khai.
+- Xem bản đầy đủ tại `du-lieu/hoc/cap-nhat-hang-ngay/2026-12-16-thuat-toan-hook-chuyen-doi.md`.
