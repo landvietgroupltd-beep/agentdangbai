@@ -33,6 +33,7 @@ Báo cáo sáng là bản **ngắn**: anh đọc trên điện thoại hết tro
 (6 dòng, ngắn)
 
 **Trong máy hôm qua**: … video tạo xong · … đạt · … làm lại · … chọn 1 trong 2 · anh duyệt … · chi phí Claude ≈ $…
+**Tối ưu – có giữ chất lượng không**: tỉ lệ video đạt ngay lần đầu …% (hôm trước …%) · điểm nội dung trung vị … · điểm video trung vị … · đủ 3 buổi: …/6 page. Mục tối ưu nào Studio đã bật (xem lenh/tu-studio.md): nhanh hơn bao nhiêu phút/video, và điểm tăng hay giảm. Điểm giảm thì ghi rõ "TẮT mục này".
 **Hôm nay**: 18 khe – … đã có video/hẹn giờ, … đang làm, … CHỜ ANH DUYỆT
 **Cần anh** (tối đa 3 dòng, chỉ việc chỉ anh làm được; không có thì ghi "Không có")
 ```
