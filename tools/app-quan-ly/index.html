@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quản lý Fanpage – Thu Thảo</title>
+<link rel="icon" href="/icon.png">
+<style>
+  :root {
+    --nen: #f4f6f3; --the: #ffffff; --chu: #1d2b22; --phu: #5d6b62; --vien: #dfe5df;
+    --xanh: #2f7d4f; --xanh-nhat: #e3f1e8; --do: #b3372f; --do-nhat: #fbe9e7; --vang: #9a6b00; --vang-nhat: #fdf3d8;
+    --xam-nhat: #eef1ee; --lam: #2b5f9e; --lam-nhat: #e6eef9;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; background: var(--nen); color: var(--chu); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--the); border-bottom: 1px solid var(--vien);
+           display: flex; align-items: center; gap: 14px; padding: 10px 20px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0 12px 0 0; white-space: nowrap; }
+  header h1 small { display: block; font-size: 12px; font-weight: 400; color: var(--phu); }
+  .chip { padding: 4px 10px; border-radius: 999px; background: var(--xam-nhat); font-size: 13px; color: var(--phu); white-space: nowrap; }
+  .chip.ok { background: var(--xanh-nhat); color: var(--xanh); } .chip.xau { background: var(--do-nhat); color: var(--do); }
+  .chip.canh { background: var(--vang-nhat); color: var(--vang); }
+  .gian { flex: 1; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--vien); background: var(--the);
+           padding: 7px 14px; color: var(--chu); }
+  button:hover { border-color: #b9c4bb; }
+  button.chinh { background: var(--xanh); border-color: var(--xanh); color: #fff; font-weight: 600; }
+  button.chinh:hover { background: #276b43; }
+  button.nguy { color: var(--do); border-color: #e7b9b4; }
+  button.dung-bat { background: var(--do); border-color: var(--do); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .congtac { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .congtac input { width: 38px; height: 20px; accent-color: var(--xanh); }
+  nav { display: flex; gap: 4px; padding: 10px 20px 0; }
+  nav button { border: none; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 8px 14px;
+               color: var(--phu); font-weight: 600; }
+  nav button.on { color: var(--chu); border-bottom-color: var(--xanh); }
+  nav .so { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 999px; background: var(--do);
+            color: #fff; font-size: 12px; line-height: 20px; text-align: center; }
+  main { padding: 16px 20px 40px; max-width: 1400px; }
+  .trong { padding: 40px; text-align: center; color: var(--phu); background: var(--the); border-radius: 12px; border: 1px dashed var(--vien); }
+  .the { background: var(--the); border: 1px solid var(--vien); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .duyet { display: grid; grid-template-columns: minmax(260px, 360px) 1fr; gap: 20px; }
+  .khung-video { background: #111; border-radius: 10px; overflow: hidden; aspect-ratio: 9 / 16; max-height: 72vh; }
+  .khung-video video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .anh-nho { display: flex; gap: 8px; margin-top: 8px; }
+  .anh-nho img { width: 50%; border-radius: 8px; border: 1px solid var(--vien); cursor: zoom-in; object-fit: cover; }
+  .dau { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--phu); }
+  .nhan-page { background: var(--lam-nhat); color: var(--lam); padding: 2px 8px; border-radius: 6px; font-weight: 600; }
+  h2 { font-size: 19px; margin: 6px 0 10px; line-height: 1.35; }
+  .diem { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 12px; }
+  .o-diem { border: 1px solid var(--vien); border-radius: 8px; padding: 6px 10px; min-width: 86px; }
+  .o-diem b { display: block; font-size: 20px; } .o-diem span { font-size: 12px; color: var(--phu); }
+  .o-diem.chinh { border-color: var(--xanh); background: var(--xanh-nhat); }
+  .o-diem.thap b { color: var(--do); }
+  .muc { margin: 10px 0; } .muc > b { display: block; font-size: 13px; color: var(--phu); text-transform: uppercase; letter-spacing: .03em; margin-bottom: 3px; }
+  .muc ul { margin: 2px 0; padding-left: 20px; }
+  .co-do { background: var(--do-nhat); color: var(--do); border-radius: 8px; padding: 8px 12px; font-weight: 600; margin: 8px 0; }
+  .canh-bao { background: var(--vang-nhat); color: var(--vang); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+  textarea { width: 100%; min-height: 190px; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; padding: 10px; border-radius: 8px;
+             border: 1px solid var(--vien); resize: vertical; }
+  .dem { font-size: 12px; color: var(--phu); text-align: right; }
+  .hanh-dong { display: flex; gap: 10px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
+  details summary { cursor: pointer; color: var(--phu); font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; background: var(--the); border-radius: 12px; overflow: hidden; }
+  th, td { border-bottom: 1px solid var(--vien); padding: 8px 10px; text-align: left; vertical-align: top; font-size: 14px; }
+  th { background: var(--xam-nhat); font-size: 13px; color: var(--phu); font-weight: 600; }
+  .trang { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--xam-nhat); color: var(--phu); }
+  .t-cho-anh-duyet, .t-cho-anh { background: var(--vang-nhat); color: var(--vang); }
+  .t-da-hen, .t-dat-cho-dang { background: var(--xanh-nhat); color: var(--xanh); }
+  .t-dang-lam, .t-cho-duyet, .t-cho-gui, .t-viet-kb { background: var(--lam-nhat); color: var(--lam); }
+  .t-loi, .t-loi-dang, .t-khong-dat, .t-anh-bo, .t-khong-dat-kb { background: var(--do-nhat); color: var(--do); }
+  .lich td { min-width: 150px; } .lich td small { display: block; color: var(--phu); font-size: 12px; margin-top: 2px; }
+  .lich td.trong-khe { color: #aab3ac; font-size: 13px; }
+  .bao-cao { background: var(--the); border-radius: 12px; border: 1px solid var(--vien); padding: 20px 28px; max-width: 980px; }
+  .bao-cao h1 { font-size: 22px; } .bao-cao h2 { font-size: 18px; margin-top: 24px; } .bao-cao table { margin: 8px 0; }
+  .phong { position: fixed; inset: 0; background: rgba(0,0,0,.75); display: none; align-items: center; justify-content: center; z-index: 10; }
+  .phong img { max-width: 92vw; max-height: 92vh; border-radius: 8px; }
+  .thong-bao { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--chu); color: #fff; padding: 10px 18px;
+               border-radius: 8px; display: none; z-index: 11; }
+  @media (max-width: 860px) { .duyet { grid-template-columns: 1fr; } .khung-video { max-height: 60vh; margin: 0 auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Quản lý Fanpage <small>Thu Thảo · 6 page · Agent Quản lý Kênh</small></h1>
+  <span id="c-studio" class="chip">Studio …</span>
+  <span id="c-chiphi" class="chip">Chi phí hôm nay …</span>
+  <span id="c-khop" class="chip">…</span>
+  <span class="gian"></span>
+  <label class="congtac" title="Bật: video đạt chuẩn tự hẹn giờ đăng, không chờ anh. Tắt: mọi video chờ anh duyệt trong app.">
+    <input type="checkbox" id="tu-dang"> Tự đăng video đạt chuẩn
+  </label>
+  <button id="nut-dung">DỪNG tất cả</button>
+</header>
+<nav>
+  <button data-tab="duyet" class="on">Chờ anh duyệt<span id="so-duyet" class="so" hidden></span></button>
+  <button data-tab="lich">Lịch đăng</button>
+  <button data-tab="tat-ca">Tất cả video</button>
+  <button data-tab="bao-cao">Báo cáo (sáng · tuần)</button>
+</nav>
+<main id="noi-dung"></main>
+<div class="phong" id="phong"><img id="phong-anh" alt=""></div>
+<div class="thong-bao" id="thong-bao"></div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+let DL = null, TAB = "duyet", CHU_KY = "", SUA = {}, GY = {}, BAO_CAO = {};
+
+function bao(msg) { const t = $("#thong-bao"); t.textContent = msg; t.style.display = "block"; clearTimeout(bao.h); bao.h = setTimeout(() => t.style.display = "none", 3500); }
+async function goi(url, body) {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", "X-App": "quan-ly-fanpage"}, body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("Lỗi " + r.status));
+  return j;
+}
+function gio(s) { if (!s) return ""; const d = new Date(s); const n = new Date();
+  const ngay = d.toDateString() === n.toDateString() ? "Hôm nay" : (d - n > 0 && d - n < 2 * 864e5 && d.getDate() === new Date(n.getTime() + 864e5).getDate() ? "Ngày mai" : d.toLocaleDateString("vi-VN", {day: "2-digit", month: "2-digit"}));
+  return ngay + " " + d.toLocaleTimeString("vi-VN", {hour: "2-digit", minute: "2-digit"}); }
+function trang(p) { return `<span class="trang t-${esc(p.trang_thai)}">${esc(p.nhan)}</span>`; }
+
+async function tai() {
+  try { DL = await (await fetch("/api/tong-quan", {cache: "no-store"})).json(); } catch (e) { $("#c-studio").textContent = "Mất kết nối app"; return; }
+  const s = DL.studio;
+  const cs = $("#c-studio");
+  cs.className = "chip " + (!s.chay ? "" : s.tam_dung ? "xau" : "ok");
+  cs.textContent = !s.chay ? "Studio đang tắt (tự bật khi có việc)" : s.tam_dung ? "Studio TẠM DỪNG: " + s.tam_dung.slice(0, 60) : `Studio đang chạy · hàng chờ ${s.hang_cho ?? "?"}`;
+  $("#c-chiphi").textContent = `Chi phí Claude hôm nay ≈ $${DL.chi_phi_hom_nay}`;
+  $("#tu-dang").checked = DL.tu_dang;
+  const k = DL.khop || {}; $("#c-khop").textContent = k.tong ? `Anh đồng ý với em ${k.dong_y}/${k.tong} video` : "Chưa có video anh duyệt";
+  $("#c-khop").title = "Đếm các video anh đã quyết: anh Duyệt đúng video em chấm đạt, hoặc Bỏ/Sửa đúng video em chấm chưa đạt, và không cần sửa gì. Khi số này cao đều, anh bật Tự đăng.";
+  const nd = $("#nut-dung");
+  nd.className = DL.dung ? "dung-bat" : "nguy";
+  nd.textContent = DL.dung ? "ĐANG DỪNG – bấm để chạy lại" : "DỪNG tất cả";
+  const cho = DL.phieu.filter(p => p.duoc_quyet && p.co_video);
+  const so = $("#so-duyet"); so.hidden = !cho.length; so.textContent = cho.length;
+  ve(false);
+}
+
+function ve(ep) {
+  const el = $("#noi-dung");
+  if (TAB === "duyet") {
+    const cho = DL.phieu.filter(p => p.duoc_quyet && p.co_video);
+    const ky = cho.map(p => p.ma_lenh + p.trang_thai).join("|");
+    if (!ep && ky === CHU_KY && el.dataset.tab === "duyet") return;   // không vẽ lại khi anh đang xem video / sửa caption
+    CHU_KY = ky; el.dataset.tab = "duyet";
+    el.innerHTML = cho.length ? cho.map(theDuyet).join("") :
+      `<div class="trong">Chưa có video nào chờ anh duyệt.<br>Video em ra lệnh làm xong và chấm xong sẽ hiện ở đây.${DL.tu_dang ? "<br><b>Đang bật Tự đăng</b>: video đạt chuẩn tự hẹn giờ, chỉ video không đạt hoặc có cờ đỏ hiện ở đây." : ""}</div>`;
+    cho.forEach(p => { const t = $(`#cap-${CSS.escape(p.ma_lenh)}`); if (t) t.addEventListener("input", () => { SUA[p.ma_lenh] = t.value; $(`#dem-${CSS.escape(p.ma_lenh)}`).textContent = t.value.length + " ký tự"; });
+      const g = $(`#gy-${CSS.escape(p.ma_lenh)}`); if (g) g.addEventListener("input", () => { GY[p.ma_lenh] = g.value; }); });
+    return;
+  }
+  el.dataset.tab = TAB;
+  if (TAB === "lich") el.innerHTML = veLich();
+  if (TAB === "tat-ca") el.innerHTML = veTatCa();
+  if (TAB === "bao-cao") veBaoCao();
+}
+
+function oDiem(ten, v, chinh) { if (v == null || v === "") return ""; return `<div class="o-diem ${chinh ? "chinh" : ""} ${v < 70 ? "thap" : ""}"><b>${esc(v)}</b><span>${ten}</span></div>`; }
+function theDuyet(p) {
+  const d = p.duyet || {}, dp = d.diem_phan || {};
+  const cap = SUA[p.ma_lenh] ?? (d.caption_moi || "");
+  const qua = p.gio_dang && new Date(p.gio_dang) < new Date(Date.now() + 25 * 60e3);
+  const ma = esc(p.ma_lenh);
+  return `<div class="the duyet">
+    <div>
+      <div class="khung-video"><video src="/media/${encodeURIComponent(p.ma_lenh)}/video" controls preload="metadata" playsinline></video></div>
+      <div class="anh-nho"><img src="/media/${encodeURIComponent(p.ma_lenh)}/thumb" alt="Thumbnail" title="Thumbnail" onerror="this.remove()">
+        <img src="/media/${encodeURIComponent(p.ma_lenh)}/sheet" alt="Các cảnh" title="Các khung hình" onerror="this.remove()"></div>
+    </div>
+    <div>
+      <div class="dau"><span class="nhan-page">${esc(p.page_ten)}</span><span>${p.skill === "nguoi-noi" ? "Người nói" : "Mẹo giải pháp"}</span>
+        <span>· Giờ đăng: <b>${esc(gio(p.gio_dang))}</b></span> ${trang(p)}</div>
+      <h2>${esc(p.tieu_de || p.chu_de)}</h2>
+      ${qua ? `<div class="canh-bao">Giờ khe đã qua hoặc còn dưới 25 phút: duyệt xong em sẽ đăng trễ trong vòng 2 tiếng, nếu không được thì dời sang giờ trống kế tiếp của page này.</div>` : ""}
+      ${(p.co_do || []).length ? `<div class="co-do">⚠ Cờ đỏ: ${esc(p.co_do.join(", "))}${p.co_do.includes("thu_y") ? " – CẦN BÁC SĨ THÚ Y DUYỆT" : ""}</div>` : ""}
+      ${p.trang_thai === "khong-dat" ? `<div class="canh-bao">Em chấm KHÔNG ĐẠT. Anh vẫn có thể duyệt nếu thấy ổn.</div>` : ""}
+      ${p.trang_thai === "chon-1-trong-2" ? (() => { const s = p.so_sanh_2_ban || {}, b1 = s.ban_1 || {}, b2 = s.ban_2 || {};
+        const t = b => `tổng ${b.diem ?? "?"} · nội dung ${(b.diem_phan || {}).noi_dung ?? "?"} · video ${(b.diem_phan || {}).video ?? "?"}`;
+        return `<div class="canh-bao">Em đã tạo video này 2 lần, cả 2 bản vẫn còn lỗi nên em dừng, không làm lần 3. Em chọn <b>${s.chon === "ban_1" ? "bản 1 (bản đầu)" : "bản 2 (bản làm lại)"}</b> vì phù hợp hơn.<br>Bản 1: ${esc(t(b1))}<br>Bản 2: ${esc(t(b2))}<br>Anh duyệt bản này, hoặc bấm Bỏ.</div>`; })() : ""}
+      <div class="diem">${oDiem("Nội dung (cốt lõi)", dp.noi_dung, true)}${oDiem("Tổng", p.diem)}${oDiem("Video", dp.video)}${oDiem("Thumbnail", dp.thumbnail)}${oDiem("Caption", dp.content)}</div>
+      <div class="muc"><b>Em nhận xét</b>${esc(d.ly_do || "")}</div>
+      ${(d.loi_can_sua || []).length ? `<div class="muc"><b>Cần lưu ý</b><ul>${d.loi_can_sua.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+      <div class="muc"><b>Caption sẽ đăng (anh sửa trực tiếp được)</b>
+        <textarea id="cap-${ma}">${esc(cap)}</textarea><div class="dem" id="dem-${ma}">${cap.length} ký tự</div></div>
+      ${d.binh_luan_ghim_de_xuat ? `<div class="muc"><b>Bình luận ghim đề xuất (anh ghim tay sau khi bài lên)</b>${esc(d.binh_luan_ghim_de_xuat)}
+        <button style="margin-left:8px;padding:2px 10px" onclick="navigator.clipboard.writeText(${esc(JSON.stringify(d.binh_luan_ghim_de_xuat))});bao('Đã chép bình luận ghim')">Chép</button></div>` : ""}
+      <details><summary>Chi tiết chấm và góp ý cho Studio</summary>
+        <div class="muc"><b>Hook thực tế</b>${esc(d.hook_thuc_te || "")}</div>
+        <div class="muc"><b>8 cổng</b>${esc(Object.entries(d.cong || {}).map(([k, v]) => k + ": " + v).join(" · "))}</div>
+        ${(d.gop_y_studio || []).length ? `<div class="muc"><b>Góp ý Studio</b><ul>${d.gop_y_studio.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+        <div class="muc"><b>Độ tin cậy</b>${esc(d.do_tin_cay || "")}</div>
+        <div class="muc"><b>Mã</b>${ma} · ${esc(p.run || "")}</div>
+      </details>
+      <div class="muc"><b>Góp ý của anh cho em</b> (em ghi vào sổ, các video sau sẽ sửa theo – cả khi anh bấm Duyệt)
+        <textarea id="gy-${ma}" placeholder="Ví dụ: hook chưa chạm nỗi lo tiền; mẹo này nhà nông ít làm; giọng đọc nhanh quá…">${esc(GY[ma] || "")}</textarea></div>
+      ${(p.anh_sua_lan || 0) ? `<div class="canh-bao">Đây là bản đã sửa theo góp ý của anh (lần ${p.anh_sua_lan}).</div>` : ""}
+      <div class="hanh-dong">
+        <button class="chinh" onclick="quyet('${ma}','duyet')">Duyệt và hẹn đăng</button>
+        ${(p.anh_sua_lan || 0) < 2 ? `<button onclick="quyet('${ma}','sua')">Sửa theo góp ý – làm lại</button>` : ""}
+        <button class="nguy" onclick="quyet('${ma}','bo')">Bỏ video này</button>
+      </div>
+    </div></div>`;
+}
+
+async function quyet(ma, hd) {
+  const p = DL.phieu.find(x => x.ma_lenh === ma); if (!p) return;
+  let ghi_chu = (document.getElementById("gy-" + ma) || {}).value?.trim() || "", caption = "";
+  if (hd === "sua" && !ghi_chu) { alert("Anh ghi góp ý vào ô 'Góp ý của anh cho em' để em biết cần sửa gì."); return; }
+  if (hd === "bo" && !ghi_chu) { ghi_chu = prompt("Vì sao bỏ video này? (để em rút kinh nghiệm)", ""); if (ghi_chu === null) return; }
+  if (hd === "sua") { caption = SUA[ma] || ""; if (!confirm("Em sẽ làm lại video này theo góp ý của anh (tốn thêm credit Flow). Làm lại nhé?")) return; }
+  else if (hd === "duyet") {
+    caption = SUA[ma] ?? ((p.duyet || {}).caption_moi || "");
+    if ((p.co_do || []).includes("thu_y") && !confirm("Video có nội dung thú y. Anh đã nhờ bác sĩ thú y xem chưa? Bấm OK để vẫn đăng.")) return;
+  }
+  try { await goi("/api/quyet-dinh", {ma, hanh_dong: hd, caption, ghi_chu}); bao(hd === "duyet" ? "Đã duyệt – em đang hẹn giờ đăng" : hd === "sua" ? "Em đã nhận góp ý – đang làm lại, xong sẽ hiện lại ở đây" : "Đã bỏ video"); delete SUA[ma]; delete GY[ma]; CHU_KY = ""; await tai(); }
+  catch (e) { alert(e.message); }
+}
+
+function veLich() {
+  const ngay = [0, 1].map(i => { const d = new Date(); d.setDate(d.getDate() + i); return d; });
+  const ten = ["Sáng", "Trưa", "Tối"];
+  const key = d => d.toISOString().slice(0, 10);
+  const lam = d => { const x = new Date(d.getTime() - d.getTimezoneOffset() * 6e4); return x.toISOString().slice(0, 10); };
+  let h = `<table class="lich"><tr><th>Page</th>${ngay.map((d, i) => ten.map(t => `<th>${i ? "Ngày mai" : "Hôm nay"} · ${t}</th>`).join("")).join("")}</tr>`;
+  for (const pg of DL.pages) {
+    h += `<tr><td><b>${esc(pg.name.replace("Thu Thảo - ", ""))}</b><small>${pg.skill === "nguoi-noi" ? "Người nói" : "Mẹo giải pháp"}</small></td>`;
+    for (const d of ngay) for (const g of pg.gio) {
+      const khe = lam(d) + "T" + g;
+      const ds = DL.phieu.filter(p => p.page === pg.key && p.gio_dang && Math.abs(new Date(p.gio_dang) - new Date(khe)) < 125 * 60e3
+                                      && !["trung", "bo"].includes(p.trang_thai));
+      const p = ds[ds.length - 1];
+      h += p ? `<td>${g} ${trang(p)}<small>${esc((p.chu_de || "").slice(0, 70))}</small>${p.gio_dang.slice(11, 16) !== g ? `<small>đăng lúc ${p.gio_dang.slice(11, 16)}</small>` : ""}</td>`
+             : `<td class="trong-khe">${g} · chưa có video</td>`;
+    }
+    h += "</tr>";
+  }
+  return h + "</table><p style='color:var(--phu);font-size:13px'>Mỗi page 1 video sáng, trưa, tối (anh chốt 15/12). Khe quá gần giờ mà chưa có video thì em bỏ, không đăng vội.</p>";
+}
+
+function veTatCa() {
+  const ds = [...DL.phieu].reverse();
+  if (!ds.length) return `<div class="trong">Chưa có phiếu lệnh.</div>`;
+  return `<table><tr><th>Giờ đăng</th><th>Page</th><th>Chủ đề</th><th>Trạng thái</th><th>Điểm (nội dung/tổng)</th><th>Ghi chú</th></tr>` +
+    ds.map(p => `<tr><td>${esc(gio(p.gio_dang))}</td><td>${esc(p.page_ten.replace("Thu Thảo - ", ""))}</td><td>${esc(p.chu_de)}</td><td>${trang(p)}</td>
+      <td>${p.diem_noi_dung ?? ""}${p.diem != null ? " / " + p.diem : ""}</td>
+      <td style="font-size:13px;color:var(--phu)">${esc(p.tien_do || (p.fb && p.fb.luc ? "Facebook: " + gio(p.fb.luc) : "") || (p.ly_do_bo || "").slice(0, 120))}
+        ${(p.kiem_kb || []).map(k => `<div>Kiểm kịch bản lần ${k.lan}: ${k.dat ? "đạt" : "chưa đạt"} · nội dung ${k.diem_noi_dung ?? "?"}</div>`).join("")}</td></tr>`).join("") +
+    "</table><p style='color:var(--phu);font-size:13px'>Quy trình: em ra lệnh → Studio viết kịch bản → em chốt kịch bản (tối đa 2 lần, chưa tốn credit) → Studio tạo video → em chấm video → anh duyệt → hẹn giờ đăng.</p>";
+}
+
+function md(s) {
+  const L = esc(s).split(/\r?\n/); let h = "", bang = null, ds = false;
+  const inl = t => t.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`(.+?)`/g, "<code>$1</code>").replace(/(^|\s)\*(.+?)\*/g, "$1<i>$2</i>");
+  const dongBang = () => { if (bang) { h += "<table>" + bang.map((r, i) => "<tr>" + r.map(c => i ? `<td>${inl(c)}</td>` : `<th>${inl(c)}</th>`).join("") + "</tr>").join("") + "</table>"; bang = null; } };
+  const dongDs = () => { if (ds) { h += "</ul>"; ds = false; } };
+  for (const l of L) {
+    if (/^\s*\|/.test(l)) { dongDs(); const c = l.trim().replace(/^\||\|$/g, "").split("|").map(x => x.trim()); if (c.every(x => /^:?-+:?$/.test(x))) continue; (bang = bang || []).push(c); continue; }
+    dongBang();
+    const m = l.match(/^(#{1,4})\s+(.*)/);
+    if (m) { dongDs(); h += `<h${m[1].length}>${inl(m[2])}</h${m[1].length}>`; continue; }
+    const b = l.match(/^\s*[-*]\s+(.*)/);
+    if (b) { if (!ds) { h += "<ul>"; ds = true; } h += `<li>${inl(b[1])}</li>`; continue; }
+    dongDs();
+    if (l.trim()) h += `<p>${inl(l)}</p>`;
+  }
+  dongBang(); dongDs(); return h;
+}
+async function veBaoCao() {
+  const el = $("#noi-dung");
+  const DS = DL.bao_cao || [];
+  if (!DS.length) { el.innerHTML = `<div class="trong">Chưa có báo cáo.<br>Báo cáo sáng đầu tiên: <b>sáng mai 16/12</b> (khoảng 06:30–08:00). Báo cáo tuần đầu tiên: <b>sáng thứ Hai 21/12</b> (em chạy lúc 03:00, lấy số liệu cả tuần của 6 page và tự học thêm trên web).</div>`; return; }
+  const khoa = b => b.loai + "/" + b.ten, nhan = b => (b.loai === "sang" ? "Báo cáo sáng " : "BÁO CÁO TUẦN ") + b.ten.slice(8, 10) + "/" + b.ten.slice(5, 7);
+  const f = BAO_CAO.chon || khoa(DS[0]);
+  if (BAO_CAO.ten !== f) { const [lo, te] = f.split("/"); const j = await (await fetch("/api/bao-cao?loai=" + lo + "&f=" + encodeURIComponent(te))).json(); BAO_CAO = {chon: f, ten: f, nd: j.noi_dung}; }
+  el.innerHTML = `<p><select onchange="BAO_CAO.chon=this.value;veBaoCao()">${DS.map(b => `<option value="${esc(khoa(b))}" ${khoa(b) === f ? "selected" : ""}>${esc(nhan(b))}</option>`).join("")}</select></p>
+    <div class="bao-cao">${md(BAO_CAO.nd || "")}</div>`;
+}
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b)); TAB = b.dataset.tab; CHU_KY = ""; ve(true);
+});
+$("#tu-dang").onchange = async e => {
+  const bat = e.target.checked;
+  if (bat && !confirm("Bật Tự đăng: video em chấm đạt (nội dung ≥ 75, tổng ≥ 75, không cờ đỏ) sẽ tự hẹn giờ đăng, không chờ anh. Bật nhé?")) { e.target.checked = false; return; }
+  try { await goi("/api/che-do", {tu_dang: bat}); bao(bat ? "Đã bật Tự đăng" : "Đã tắt Tự đăng – mọi video chờ anh duyệt"); } catch (err) { alert(err.message); }
+  tai();
+};
+$("#nut-dung").onclick = async () => {
+  const bat = !DL.dung;
+  if (bat && !confirm("DỪNG: em ngừng ra lệnh làm video mới và ngừng hẹn đăng (bài đã hẹn trên Facebook vẫn lên). Dừng nhé?")) return;
+  try { await goi("/api/dung", {bat}); bao(bat ? "Đã DỪNG" : "Đã chạy lại"); } catch (err) { alert(err.message); }
+  tai();
+};
+document.addEventListener("click", e => { if (e.target.matches(".anh-nho img")) { $("#phong-anh").src = e.target.src; $("#phong").style.display = "flex"; } });
+$("#phong").onclick = () => $("#phong").style.display = "none";
+tai(); setInterval(tai, 30000);
+</script>
+</body>
+</html>

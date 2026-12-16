@@ -1,0 +1,13 @@
+# Bí mật – KHÔNG BAO GIỜ đưa lên (token Telegram, healthchecks…)
+bi-mat/
+# Dữ liệu thật: số liệu Business Suite, bình luận khách, ảnh chụp
+du-lieu/
+# Báo cáo, nhật ký, lệnh vận hành nội bộ (có số liệu page, góp ý của anh)
+bao-cao/
+nhat-ky/
+lenh/
+# Hồ sơ trình duyệt của app Quản lý Fanpage
+.app-quan-ly-window/
+.coccoc-automation/
+__pycache__/
+*.pyc
