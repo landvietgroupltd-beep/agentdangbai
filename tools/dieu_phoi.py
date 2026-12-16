@@ -1156,6 +1156,9 @@ def lam_duyet(thu: bool):
                 if job.get("status") == "error" and "tắt giữa chừng" in (job.get("error") or "") and \
                         bay_gio().timestamp() - float(job.get("updated") or job.get("finished") or 0) < 3600:
                     continue      # lỗi tạm do Studio khởi động lại – Studio tự cho chạy lại; chưa coi là lỗi (15/12 20:10)
+                if job.get("status") == "error" and d.get("cho_studio_cuu") and \
+                        bay_gio().timestamp() - float(d.get("cho_studio_cuu_luc") or 0) < 3 * 3600:
+                    continue      # 16/12: phiên Studio đang cứu cảnh đã tạo trên Flow (giao diện chat mới) – chờ, không lập phiếu thay
                 if job.get("status") == "error":
                     d.update(trang_thai="loi", ly_do_bo=(job.get("error") or "")[:300])
                     ghi_nhat_ky("Studio lỗi", ma=d["ma_lenh"], loi=d["ly_do_bo"])
